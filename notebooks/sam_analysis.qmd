@@ -575,3 +575,84 @@ ggplot(weight_summary, aes(lag, weight)) +
   labs(x = "Lag (days before the measurement day); 1 = most recent", y = "Weight")
 
 ```
+
+## Heat waves and the probability of tipping into the damaged component
+
+The model has no direct heat-wave term: a heat wave changes `P(damaged)` only through the recovery mean. Hot days raise the antecedent temperature `ant_Tmax`, which shifts `mu_rec` by `alpha[g] * ant_Tmax`. The drop below the healthy baseline, `d = beta[1] - mu_rec`, then feeds the hazard, `logit(pi) = kappa0 + kappa1 * max(0, d)`. To trace that out, we build hypothetical antecedent windows:
+
+* **Length** `L`: the `L` days just before the measurement (lags `1:L`) all reach the heat-wave Tmax, and the rest of the `Nlag`-day window sits at the mean Tmax (0 on the standardized scale). So `ant_Tmax = z * sum(w_Tmax[1:L])`, where `z` is the standardized heat-wave Tmax. The window is only `Nlag` days long, so the model can't tell heat waves longer than `Nlag` days apart from one of exactly `Nlag` days.
+* **Severity**: the heat-wave daily Tmax, in °C, from the mean up to the hottest day in the record. Values beyond the observed range would be extrapolation.
+
+All other terms are fixed at a typical needle for each `tree_treatment x heat_treatment` group. The design row is the group's average over observed rows, which covers its needle-age mix, and `dayPPFD` is near its mean. Tree and panel random effects are set to 0. Each posterior draw goes through the whole calculation, so the ribbons (90% intervals) include uncertainty in the lag weights, `alpha`, `beta` and `kappa`.
+
+```{r}
+#| label: heatwave-tipping
+#| fig-width: 9
+#| fig-height: 6
+
+post <- rstan::extract(sam_fit, pars = c("beta", "alpha", "w_Tmax", "kappa0", "kappa1"))
+
+Tmax_mean <- unname(weather_means["Tmax"])
+Tmax_sd   <- unname(weather_sds["Tmax"])
+
+# only real treatment groups; group_id also has an NA level that holds only
+# rows without a measurement
+hw_groups <- which(!is.na(levels(group_id)))
+
+# typical design row per group: column means of X over observed rows in that
+# group (K x groups); random effects held at 0
+obs_rows <- stan_data$pa_FvFm == 1
+Xbar <- sapply(hw_groups, function(g) {
+  colMeans(X[obs_rows & stan_data$group_id == g, , drop = FALSE])
+})
+
+# depression below baseline from the fixed effects alone, before any
+# antecedent heat (draws x groups)
+dep0 <- post$beta[, 1] - post$beta %*% Xbar
+colnames(dep0) <- hw_groups
+
+# total lag weight on the L most recent days (draws x Nlag); column L is the
+# weight a heat wave of length L ending the day before measurement receives
+cum_w <- t(apply(post$w_Tmax, 1, cumsum))
+
+hw_labels <- tibble(g = hw_groups, group = levels(group_id)[hw_groups])
+
+hw_pred <- crossing(
+  hw_length = seq_len(Nlag),
+  Tmax_C = seq(Tmax_mean, max(weather$max_airtemp, na.rm = TRUE), length.out = 50),
+  g = hw_groups
+) |>
+  mutate(p = pmap(list(hw_length, Tmax_C, g), function(L, Tc, g) {
+    ant <- cum_w[, L] * (Tc - Tmax_mean) / Tmax_sd
+    d <- dep0[, as.character(g)] - post$alpha[, g] * ant
+    plogis(post$kappa0 + post$kappa1 * pmax(0, d))
+  })) |>
+  mutate(
+    p_med = map_dbl(p, median),
+    p_lo  = map_dbl(p, quantile, probs = 0.05),
+    p_hi  = map_dbl(p, quantile, probs = 0.95)
+  ) |>
+  select(-p) |>
+  left_join(hw_labels, by = "g")
+
+ggplot(hw_pred, aes(Tmax_C, p_med, color = factor(hw_length), fill = factor(hw_length))) +
+  geom_ribbon(aes(ymin = p_lo, ymax = p_hi), alpha = 0.12, color = NA) +
+  geom_line(linewidth = 0.9) +
+  geom_rug(
+    data = filter(weather, max_airtemp >= Tmax_mean), aes(x = max_airtemp), inherit.aes = FALSE,
+    sides = "b", alpha = 0.4
+  ) +
+  facet_wrap(~ group) +
+  scale_color_viridis_d(option = "plasma", end = 0.85, aesthetics = c("color", "fill")) +
+  labs(
+    x = "Heat-wave daily Tmax (°C); rug = observed days at or above the mean",
+    y = "P(damaged component)",
+    color = "Heat-wave length (days)",
+    fill = "Heat-wave length (days)",
+    title = "Model-predicted probability of tipping into the damaged component",
+    subtitle = "Typical needle per group, random effects at 0; lines = posterior median, ribbons = 90% intervals"
+  ) +
+  theme_bw() +
+  theme(legend.position = "bottom")
+
+```
