@@ -17,6 +17,11 @@ library(bayesplot)
 
 dat <- read_csv(here("Data/SAM_data.csv"))
 
+dat <- dat %>% mutate(across(
+  where(is.numeric),
+  ~ replace(.x, .x == "na", NA)
+))
+
 ```
 
 ## Data viz to get a sense of what's happening
@@ -48,16 +53,16 @@ The data are organized as one row per tree-day (this might need to be per branch
 
 `Nlag` itself is a modeling choice (how many days of lagged weather to let the Dirichlet weights spread over), not something read off the data -- it just has to be small enough that the first `FvFm`/`WaterPotential` measurement day can have a full lag-window in front of it.
 
-## Constructing the Lagged weather matrices (`Tmax`, `Tmin`, `VPD`)
+## Constructing the Lagged weather matrices (`max_airtemp`, `mean_vap`, `mean_windspeed`)
 
-`Tmax`/`Tmin`/`VPD` are day-level (shared across trees), so we first collapse to one row per calendar day, then build a `[Ndays, Nlag]` rolling-window matrix for each. Row `d` holds the `Nlag` days ending on (and including) calendar day `d + Nlag`, ordered **most-recent-first** (column 1 = lag 1, the day prior to the first measurement; column `Nlag` = the oldest day in the window) -- this matches how `antPsi` is built from `psi` in the Stan model, and the shared Dirichlet weight vector (`w`) assumes the same ordering.
+`max_airtemp`/`mean_vap`/`mean_windspeed` are day-level (shared across trees), so we first collapse to one row per calendar day, then build a `[Ndays, Nlag]` rolling-window matrix for each. Row `d` holds the `Nlag` days ending on (and including) calendar day `d + Nlag`, ordered **most-recent-first** (column 1 = lag 1, the day prior to the first measurement; column `Nlag` = the oldest day in the window) -- this matches how `antPsi` is built from `psi` in the Stan model, and the shared Dirichlet weight vector (`w`) assumes the same ordering.
 
 ```{r weather_dat}
 
 Nlag <- 5  # antecedent window length (days)
 
 weather <- dat |> 
-  select(c(date, max_airtemp, min_airtemp, mean_vpd)) |>
+  select(c(date, max_airtemp, mean_vap, mean_windspeed, mean_SW)) |>
   distinct() |>
   arrange(date)
 
@@ -75,21 +80,24 @@ weather <- weather |>
 # scale; save the means/sds to back-transform the fitted coefficients later
 weather_means <- c(
   Tmax = mean(weather$max_airtemp, na.rm = TRUE),
-  Tmin = mean(weather$min_airtemp, na.rm = TRUE),
-  VPD  = mean(weather$mean_vpd, na.rm = TRUE)
+  VAP = mean(weather$mean_vap, na.rm = TRUE),
+  wind  = mean(weather$mean_windspeed, na.rm = TRUE),
+  radiation = mean(weather$mean_SW, na.rm = TRUE)
 )
 
 weather_sds <- c(
   Tmax = sd(weather$max_airtemp, na.rm = TRUE),
-  Tmin = sd(weather$min_airtemp, na.rm = TRUE),
-  VPD  = sd(weather$mean_vpd, na.rm = TRUE)
+  VAP = sd(weather$mean_vap, na.rm = TRUE),
+  wind  = sd(weather$mean_windspeed, na.rm = TRUE),
+  radiation = sd(weather$mean_SW, na.rm = TRUE)
 )
 
 weather <- weather |>
   mutate(
     max_airtemp_std = (max_airtemp - weather_means["Tmax"]) / weather_sds["Tmax"],
-    min_airtemp_std = (min_airtemp - weather_means["Tmin"]) / weather_sds["Tmin"],
-    mean_vpd_std    = (mean_vpd - weather_means["VPD"]) / weather_sds["VPD"]
+    mean_vap_std = (mean_vap - weather_means["VAP"]) / weather_sds["VAP"],
+    mean_windspeed_std = (mean_windspeed - weather_means["wind"]) / weather_sds["wind"],
+    mean_sw_std = (mean_SW - weather_means["radiation"]) / weather_sds["radiation"]
   )
 
 # total number of days will be different after rolling window is applied
@@ -102,16 +110,18 @@ build_lag_matrix <- function(x, Nlag) {
 }
 
 Tmax_mat <- build_lag_matrix(weather$max_airtemp_std, Nlag)
-Tmin_mat <- build_lag_matrix(weather$min_airtemp_std, Nlag)
-VPD_mat  <- build_lag_matrix(weather$mean_vpd_std, Nlag)
+vap_mat <- build_lag_matrix(weather$mean_vap_std, Nlag)
+wind_mat  <- build_lag_matrix(weather$mean_windspeed_std, Nlag)
+rad_mat <- build_lag_matrix(weather$mean_sw_std, Nlag)
 
 # Ndays should be Ndays_total - Nlag
 Ndays <- Ndays_total - Nlag
 
 stopifnot(
   all(dim(Tmax_mat) == c(Ndays, Nlag)),
-  all(dim(Tmin_mat) == c(Ndays, Nlag)),
-  all(dim(VPD_mat)  == c(Ndays, Nlag))
+  all(dim(vap_mat) == c(Ndays, Nlag)),
+  all(dim(wind_mat)  == c(Ndays, Nlag)),
+  all(dim(rad_mat) == c(Ndays, Nlag))
 )
 
 ```
@@ -119,10 +129,6 @@ stopifnot(
 ## The response and it's presence absence indicator
 
 These need to be the length of the full FvFm dataset starting from the first day of measurement, then every day by tree in between. That is, every tree has its own time series over the full measurement window, even though there may be gaps in the time series for a given tree.
-
-Since `FvFm` is a ratio, I think we will want `log(Fv)` as the response variable and to add `log(Fm)` as an *offset* to the mean. This should allow more normal-looking residuals, and we can still get back to a scale that makes sense.
-
-**One question we need to address is what to do with *negative* Fv values**. This shouldn't happen as I understand it, but instrument measurement error can result in this happening. For now, I just drop these cases.
 
 ```{r}
 
@@ -133,7 +139,10 @@ dat2 <- dat |>
     dayPPFD, panel_off,
     Fo, Fm, FvFm
   )) |>
-  filter(date >= first_day)
+  filter(date >= first_day) |>
+  mutate(
+    panel_off = mdy(panel_off)
+  )
 
 
 # create missingness index and other column transformations
