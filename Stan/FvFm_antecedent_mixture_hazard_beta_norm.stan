@@ -4,15 +4,6 @@
 // submodel.
 //
 //
-// Here the antecedent structure goes back on the RECOVERY MEAN ONLY (as in
-// FvFm_antecedent.stan), where it is identified by the full dataset
-// (~3870+ rows), not the damaged tail. The probability of tipping into the
-// damaged mode is then a function of how far that already-estimated mean
-// has fallen below the healthy baseline -- a shared-parameter structure
-// like a joint longitudinal/survival model, where the hazard is driven by
-// the current value of a fitted trajectory. This needs only an intercept
-// and a slope (kappa0, kappa1) to be estimated from the sparse tail,
-// instead of a full antecedent submodel.
 //
 // This file also fixes the known limitation flagged in
 // FvFm_antecedent_mixture.stan's header: the mixture now lives on the
@@ -157,10 +148,11 @@ data {
   array[N] int<lower=1, upper=Ndays> date_index;    // date index lookup
 
   // --- lagged environmental variables --- //
-  // Tmin and VPD are no longer read by this file -- harmless to keep
-  // passing them in stan_data (rstan ignores unmatched data-list entries),
-  // no R-side changes required (see header note on dropping them).
   matrix[Ndays, Nlag] Tmax;
+  matrix[Ndays, Nlag] VAP;
+  matrix[Ndays, Nlag] wind;
+  matrix[Ndays, Nlag] rad;
+  
 
   // --- Experimental design  --- //
   matrix[N, K] X;                                   // design matrix for the recovery-component mean
@@ -171,10 +163,9 @@ data {
 }
 
 transformed data {
-
-  real U_dmg = 0.75;                    // upper limit of true FvFm for a damaged needle; above this it can still recover
-  real U_rec = 0.9;                     // upper limit of the recovery component's support; no observed FvFm exceeds ~0.89
-
+  
+  real U_rec = 0.9;
+  
 }
 
 parameters {
@@ -182,41 +173,43 @@ parameters {
   // --- recovery component mean, with the antecedent (SAM) structure
 
   vector[K] beta;                       // regression coefficients: intercept, plus design covariates
-  vector[Ngroups] alpha;                // antecedent coefficient (Tmax only, see header note), one per tree_treatment x heat_treatment group
-  // real tau_Tmax;                        // hinge location on standardized ant_Tmax
-  // real delta_Tmax;                      // hinge slope change above tau_Tmax
-  real l_phi;                    // recovery-component dispersion
+  vector[4] alpha;                      // antecedent coefficients 
+  real l_phi;                           // recovery-component dispersion
   vector[Ntrees] u_tree_std;            // non-scaled tree random effects
   vector[Npanels] u_panel_std;          // non-scaled panel effects
   real<lower=0> sigma_tree;             // sd for tree effects
   real<lower=0> sigma_panel;            // sd for panel effects
 
-  simplex[Nlag] w_Tmax;                 // Tmax lag weights, freely estimated (see header note)
+  simplex[Nlag] w;                      // lag weights, freely estimated (see header note)
 
   // --- damaged component --- //
   real<lower=0> sigma_dmg;              // measurement-noise SD of damaged readings, on the FvFm scale
+  real<lower=0> U_dmg;
 
   // --- tipping/hazard model: P(damaged) as a function of how far mu_rec
   // has fallen below the healthy baseline --- //
   real kappa0;                          // logit intercept at zero depression
   real<lower=0> kappa1;                 // slope on depression below baseline; >0 since more depressed must mean more likely damaged
-  // vector[Npanels] u_panel_p_std;        // non-scaled panel death-propensity effects, beyond what depression already explains
-  // real<lower=0> sigma_panel_p;          // sd for panel death-propensity effects
 
 }
 
 transformed parameters {
 
   // --- Construct cumulative effect ---
-  vector[Ndays] ant_Tmax = Tmax * w_Tmax;
+  vector[Ndays] ant_Tmax = Tmax * w;
+  vector[Ndays] ant_VAP = VAP * w;
+  vector[Ndays] ant_wind = wind * w;
+  vector[Ndays] ant_rad = rad * w;
 
   vector[N] mu_rec;    // logit of recovery-component mean
   vector[N] eta;       // logit of P(damaged)
 
   for (n in 1:N) {
     mu_rec[n] = X[n, ] * beta
-        + alpha[group_id[n]] * ant_Tmax[date_index[n]]
-        // + delta_Tmax * fmax(0.0, ant_Tmax[date_index[n]] - tau_Tmax)
+        + alpha[1] * ant_Tmax[date_index[n]]
+        + alpha[2] * ant_VAP[date_index[n]]
+        + alpha[3] * ant_wind[date_index[n]]
+        + alpha[4] * ant_rad[date_index[n]]
         + u_tree_std[tree_id[n]] * sigma_tree
         + u_panel_std[panel_id[n]] * sigma_panel;
 
@@ -230,7 +223,6 @@ transformed parameters {
     // for whatever reason is closer to collapse.
     real d_n = beta[1] - mu_rec[n];
     eta[n] = kappa0 + kappa1 * fmax(0.0, d_n);
-        //+ u_panel_p_std[panel_id[n]] * sigma_panel_p;
   }
 
 }
@@ -256,15 +248,13 @@ model {
   sigma_tree ~ student_t(10, 0, 1);
   sigma_panel ~ student_t(10, 0, 1);
 
-  w_Tmax ~ dirichlet(rep_vector(1, Nlag));
-
-  // delta_Tmax ~ normal(0, 1);
-  // tau_Tmax ~ normal(0, 10);
+  w ~ dirichlet(rep_vector(1, Nlag));
 
   // --- priors: damaged component ---
   // sigma_dmg is now instrument noise only, not the spread of damage severity:
   // the lowest readings reach about -0.1, and a pooled fit gives ~0.055.
   sigma_dmg ~ normal(0, 0.1);
+  U_dmg ~ normal(0.4, 0.1);
 
   // --- priors: tipping/hazard model ---
   // (95 + 43 restored rows) / (3870 + 43 total) =~ 3.5% base rate =>

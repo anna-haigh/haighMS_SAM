@@ -166,48 +166,7 @@ dat2 <- dat2 |>
 
 ```
 
-Note that `FvFm` can legitimately be negative from instrument noise; those rows are no longer dropped -- the mixture likelihood in `FvFm_antecedent_mixture_hazard_beta_norm.stan` assigns them to the damaged component, which has support there, rather than the beta recovery component, which doesn't.
 
-## First without predawn water potential
-
-The water potential variable might actually be problematic given how infrequently it was measured. I'm going to first test the model code without it, then we might add it back in later.
-
-### Assembling the Stan data list
-
-We first want to create the design matrix (with treatments and such) and then compile all the components specified in the data block in the Stan code into a list.
-
-``` stan
-
-data {
-  
-  int<lower=1> Ndays;                // number days for which the mean can be calculated (Ndays_total - Nlag)
-  int<lower=1> Ntrees;               // Number of trees in data
-  int<lower=1> Nlag;                 // number of lag days included in the antecedent window
-  int<lower=Ndays*Ntrees> N;         // total number of rows in the data, should be at least as many as days * trees
-  int<lower=1> K;                    // columns in design matrix. Should at least be one for the intercept
-  int<lower=1> Npanels;              // Number of unique panels/branches tracked
-
-  // Fv/Fm is modeled as log(Fv) with log(Fm) as an offset: since
-  // log(Fv) = log(Fm) + log(Fv/Fm), giving log(Fv) mean log(Fm) + mu is
-  // equivalent to modeling the log ratio directly with mean mu.
-  
-  vector[N] l_Fv;                               // variable fluorescence; placeholder (e.g. 1) where missing
-  vector[N] l_Fm;                               // log(maximal fluorescence), used as an offset; placeholder (e.g. 0) where missing
-  array[N] int<lower=0, upper=1> pa_FvFm;           // presence/absence of a paired Fv/Fm measurement
-  array[N] int<lower=1, upper=Ndays> date_index;    // date index lookup
-
-  // --- lagged environmental variables --- //
-  matrix[Ndays, Nlag] Tmax;
-  matrix[Ndays, Nlag] Tmin;
-  matrix[Ndays, Nlag] VPD;
-  
-  // --- Experimental design  --- //
-  matrix[N, K] X;                                   // The 'fixed effect' design matrix
-  array[N] int<lower=1, upper=Ntrees> tree_id;      // index lookup for the tree random effect
-  array[N] int<lower=1, upper=Npanels> panel_id;    // index lookup for the panel random effect
-
-}
-```
 
 ```{r}
 
@@ -256,8 +215,9 @@ stan_data <- list(
   date_index = dat2$date_index,
 
   Tmax = Tmax_mat,
-  Tmin = Tmin_mat,
-  VPD  = VPD_mat,
+  VAP = vap_mat,
+  wind  = wind_mat,
+  rad = rad_mat, 
 
   X = X,
   tree_id = as.integer(tree_id),
@@ -312,23 +272,26 @@ Before the per-row residual diagnostics below, a coarser pass: does the model re
 
 ```{r}
 
+# only rows with an actual paired FvFm measurement have a real residual
+obs_idx <- which(stan_data$pa_FvFm == 1)
+
 FvFm_rep <- rstan::extract(sam_fit, pars = "FvFm_rep")$FvFm_rep   # draws x N
 y_obs  <- stan_data$FvFm[obs_idx]
 y_rep  <- FvFm_rep[, obs_idx]                                 # draws x Nobs
 
 ```
 
-**Proportion damaged.** `Fv <= 0` is the simplest, most conservative damaged indicator: it doesn't depend on any fitted parameter (unlike `p_dmg`), so comparing its rate in the data against its rate across posterior-predictive replicates is a fair end-to-end test of whether `kappa0`/`kappa1`/`sigma_dmg` together reproduce the right overall damage frequency, not a restatement of the model's own classification.
+
+**General fit.** `ppc_dens_overlay()` checks the overall shape -- does the model reproduce the bimodal pattern (a spike near zero from the damaged component, a bump near the healthy mode from the recovery component)? -- and `ppc_stat_2d()` checks location and scale jointly (mean and sd of `Fv`) in one plot.
 
 ```{r}
 
-prop_damaged <- function(x) mean(x <= 0.45)
+# subset to 50 draws, bayesplot's usual recommendation for dens_overlay
+ppc_dens_overlay(y_obs, y_rep[sample(nrow(y_rep), 50), ]) +
+  labs(x = "FvFm", title = "PPC: overall distribution of FvFm")
 
-ppc_stat(y_obs, y_rep, stat = prop_damaged) +
-  labs(
-    x = "Proportion of readings with Fv <= 0",
-    title = "PPC: overall proportion damaged"
-  )
+ppc_stat_2d(y_obs, y_rep, stat = c("mean", "sd")) +
+  labs(title = "PPC: mean and sd of Fv")
 
 ```
 
@@ -345,18 +308,6 @@ ppc_stat_grouped(
 
 ```
 
-**General fit.** `ppc_dens_overlay()` checks the overall shape -- does the model reproduce the bimodal pattern (a spike near zero from the damaged component, a bump near the healthy mode from the recovery component)? -- and `ppc_stat_2d()` checks location and scale jointly (mean and sd of `Fv`) in one plot.
-
-```{r}
-
-# subset to 50 draws, bayesplot's usual recommendation for dens_overlay
-ppc_dens_overlay(y_obs, y_rep[sample(nrow(y_rep), 50), ]) +
-  labs(x = "FvFm", title = "PPC: overall distribution of FvFm")
-
-ppc_stat_2d(y_obs, y_rep, stat = c("mean", "sd")) +
-  labs(title = "PPC: mean and sd of Fv")
-
-```
 
 ### Residual draws and a per-observation summary
 
