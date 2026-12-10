@@ -18,6 +18,19 @@
 // so no cap is needed. The change of variables y = 1 - FvFm has unit
 // Jacobian, so lognormal_lpdf(1 - FvFm | ...) is already a density for FvFm.
 //
+// --- Shifted lognormal: fixed lower bound delta_rec on Fo/Fm ---
+// Healthy Fo/Fm has essentially no readings below ~0.12, and log(Fo/Fm) is
+// right-skewed (skewness ~0.44 for readings with FvFm > 0.7), so a plain
+// lognormal is too light in the low-FvFm shoulder. Shifting by delta_rec,
+//     1 - FvFm - delta_rec ~ LogNormal(mu_rec, sigma_rec[tree_treatment]),
+// makes the log scale close to symmetric at delta_rec ~ 0.1. delta_rec is
+// passed in as data (fixed, not estimated): estimating it would pile the
+// posterior against the smallest observed Fo/Fm (0.108, a single reading).
+// It also caps the recovery component at FvFm < 1 - delta_rec; every
+// observed reading must sit below that cap (checked in transformed data).
+// With the shift, mu_rec is log(Fo/Fm - delta_rec), so beta[1] is the
+// healthy baseline of that quantity, not of log(Fo/Fm) itself.
+//
 // --- Sign convention: higher mu_rec means WORSE ---
 // mu_rec is log(Fo/Fm), so stress raises it. beta/alpha therefore have the
 // opposite sign from the beta version (positive = lower FvFm), and the
@@ -76,6 +89,20 @@ data {
   array[N] int<lower=1, upper=Ntree_trt> tree_trt_id;  // index lookup for the tree_treatment-specific dispersion
   int<lower=1> Nmdays;                              // number of distinct days with an FvFm measurement
   array[N] int<lower=1, upper=Nmdays> mday_id;      // index lookup for the measurement-day random effect
+
+  real<lower=0, upper=1> delta_rec;                 // fixed shift: lower bound on Fo/Fm in the recovery component
+
+}
+
+transformed data {
+
+  // A reading at or above the recovery cap (FvFm >= 1 - delta_rec) would get
+  // zero likelihood from both components, so refuse to fit in that case.
+  for (n in 1:N) {
+    if (pa_FvFm[n] && FvFm[n] >= 1 - delta_rec)
+      reject("delta_rec = ", delta_rec, " caps the recovery component at FvFm < ",
+             1 - delta_rec, ", but row ", n, " has FvFm = ", FvFm[n]);
+  }
 
 }
 
@@ -144,8 +171,10 @@ transformed parameters {
 model {
 
   // --- priors: recovery-component location / antecedent structure ---
-  // Intercept centered on healthy log(Fo/Fm): log(0.19) =~ -1.66.
-  beta[1] ~ normal(-1.5, 1);
+  // Intercept is the healthy baseline of log(Fo/Fm - delta_rec), with
+  // healthy Fo/Fm =~ 0.19: log(0.09) =~ -2.4 at delta_rec = 0.1, up to
+  // log(0.19) =~ -1.66 at delta_rec = 0. This prior covers that whole range.
+  beta[1] ~ normal(-2, 1);
   beta[2:K] ~ normal(0, 1);
   // Kept tight (sd = 0.5, tightened down from an earlier normal(0, 2)) now
   // that alpha is a vector[Ngroups] (expected Ngroups = 4: tree_treatment x
@@ -155,7 +184,8 @@ model {
   // scalar did, and this is the richer group-specific version that earlier
   // showed mixing problems on its own, so keep the tight prior as insurance.
   alpha ~ normal(0, 0.5);
-  // Healthy Fo/Fm spans roughly 0.14-0.29, i.e. a log-scale SD of ~0.2.
+  // Healthy Fo/Fm spans roughly 0.14-0.29: a log-scale SD of ~0.2 with no
+  // shift, ~0.35 at delta_rec = 0.1.
   sigma_rec ~ normal(0, 0.5);
   u_tree_std ~ std_normal();
   u_panel_std ~ std_normal();
@@ -176,8 +206,9 @@ model {
   // (95 + 43 restored rows) / (3870 + 43 total) =~ 3.5% base rate =>
   // logit(0.035) =~ -3.3 at zero depression.
   kappa0 ~ normal(-3, 1.5);
-  // Healthy/damaged separation is ~1.5 units of log(Fo/Fm) (0.19 vs. ~0.86
-  // for a typical damaged reading of FvFm =~ 0.14); wanting P(damaged)
+  // Healthy/damaged separation is ~1.5 units of log(Fo/Fm) with no shift
+  // (0.19 vs. ~0.86 for a typical damaged reading of FvFm =~ 0.14), ~2.1
+  // units of log(Fo/Fm - 0.1) at delta_rec = 0.1; wanting P(damaged)
   // noticeably elevated (~0.3) by d =~ 1.6 implies kappa1 =~ 1.5, well
   // inside this prior.
   kappa1 ~ normal(0, 2);
@@ -187,14 +218,14 @@ model {
   // --- likelihood ---
   // FvFm ~ pi * (Uniform(0, U_dmg) + Normal(0, sigma_dmg))
   //        + (1 - pi) * [1 - LogNormal(mu_rec, sigma_rec)],  logit(pi) = eta.
-  // The recovery term is restricted to 0 < FvFm < 1 so that FvFm <= 0 gets
-  // all its mixture mass from the damaged component, as in the beta version
-  // (the lognormal would put negligible mass there anyway).
+  // The recovery term is restricted to 0 < FvFm < 1 - delta_rec: FvFm <= 0
+  // gets all its mixture mass from the damaged component, as in the beta
+  // version, and 1 - FvFm - delta_rec must be positive for the lognormal.
   for (n in 1:N) {
     if (pa_FvFm[n]) {
       real lp_d = log_inv_logit(eta[n]) + uniform_noise_lpdf(FvFm[n] | U_dmg, sigma_dmg);
-      real lp_r = (FvFm[n] > 0 && FvFm[n] < 1)
-          ? log1m_inv_logit(eta[n]) + lognormal_lpdf(1 - FvFm[n] | mu_rec[n], sigma_rec[tree_trt_id[n]])
+      real lp_r = (FvFm[n] > 0 && FvFm[n] < 1 - delta_rec)
+          ? log1m_inv_logit(eta[n]) + lognormal_lpdf(1 - FvFm[n] - delta_rec | mu_rec[n], sigma_rec[tree_trt_id[n]])
           : negative_infinity();
       target += log_sum_exp(lp_d, lp_r);
     }
@@ -210,8 +241,8 @@ generated quantities {
 
   for (n in 1:N) {
     real lp_d = log_inv_logit(eta[n]) + uniform_noise_lpdf(FvFm[n] | U_dmg, sigma_dmg);
-    real lp_r = (FvFm[n] > 0 && FvFm[n] < 1)
-        ? log1m_inv_logit(eta[n]) + lognormal_lpdf(1 - FvFm[n] | mu_rec[n], sigma_rec[tree_trt_id[n]])
+    real lp_r = (FvFm[n] > 0 && FvFm[n] < 1 - delta_rec)
+        ? log1m_inv_logit(eta[n]) + lognormal_lpdf(1 - FvFm[n] - delta_rec | mu_rec[n], sigma_rec[tree_trt_id[n]])
         : negative_infinity();
 
     pi_dmg[n] = inv_logit(eta[n]);
@@ -225,7 +256,7 @@ generated quantities {
 
     FvFm_rep[n] = bernoulli_rng(pi_dmg[n])
                     ? uniform_rng(0, U_dmg) + normal_rng(0, sigma_dmg)
-                    : 1 - lognormal_rng(mu_rec[n], sigma_rec[tree_trt_id[n]]);
+                    : 1 - (delta_rec + lognormal_rng(mu_rec[n], sigma_rec[tree_trt_id[n]]));
   }
 
 }

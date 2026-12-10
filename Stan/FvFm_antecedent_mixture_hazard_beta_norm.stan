@@ -74,27 +74,28 @@
 // decay shape over the original simplex[Nlag] w_Tmax ~ dirichlet(...), which
 // can fit any lag-weight shape the data support, not just a monotonic decay.
 //
-// Antecedent slope (alpha) now varies by the full tree_treatment x
-// heat_treatment group (alpha[Ngroups], indexed by group_id) -- up from the
-// heat_treatment-only split that was the first step back out of the
-// fully-shared slope used while this version was being stabilized against
-// mixing problems. group_id/Ngroups are the same interaction-of-factors
-// construction already sitting as residual code in sam_analysis.qmd (built
-// for the original FvFm_antecedent.stan group-specific alphas); Nheat/
-// heat_id are no longer read by this file for the same reason Ngroups/
-// group_id weren't before -- harmless to keep passing them in stan_data, no
-// R-side changes required. The lag weighting (w_Tmax) and everything else
-// in the antecedent structure remain shared across groups; only the
-// sensitivity itself (alpha) is group-specific.
+// --- Recovery-component dispersion varies by tree_treatment ---
+// l_phi (log precision of the healthy/recovery Beta) is indexed by
+// tree_treatment (tree_trt_id, Ntree_trt levels) rather than by the full
+// tree_treatment x heat_treatment group. Ngroups/group_id are no longer read
+// by this file; it is harmless to keep passing them in stan_data (the R
+// notebook still uses group_id for grouped diagnostics).
 //
-// --- No date effect ---
-// Earlier versions included a date random effect (u_date_std) in mu_rec to
-// absorb day-to-day variation not explained by weather. That's removed here
-// so day-level variation is left entirely to the weather antecedent term
-// (ant_Tmax) to explain -- the point of this version is to see how much of
-// it it can actually account for, rather than quietly soaking up the rest
-// in a per-day intercept.
-//
+// --- Measurement-day random effect ---
+// A random intercept on mu_rec for each calendar day on which FvFm was
+// actually measured (Nmdays of them, indexed by mday_id) -- not for every
+// day of the latent weather process. Exploring the raw data showed that
+// about half of the readings in 0.6 < FvFm < 0.7 come from four measurement
+// days where every panel on the trees measured that day (heated and
+// control, new and old needles) read low, then bounced back at the next
+// visit, with unremarkable weather. The weather antecedent terms can't
+// produce that, so a day-level intercept absorbs it. Rows without a
+// measurement get a placeholder index (1) and never enter the likelihood.
+// Unlike the tree and panel effects, the day effect is subtracted back out
+// of the depression d_n, so it does not feed the hazard: the low days were
+// transient (readings recovered at the next visit and never went on to
+// damage), so a low day should not raise P(damaged).
+
 // Stan has no NA, so missing FvFm entries are passed in as a presence/
 // absence indicator; see the data block below for exactly what needs to be
 // precomputed in R before calling this model.
@@ -137,7 +138,7 @@ data {
   int<lower=1> N;                    // total number of rows in the data
   int<lower=1> K;                    // columns in the mean design matrix. Intercept must be column 1
   int<lower=1> Npanels;              // Number of unique panels/branches tracked
-  int<lower=1> Ngroups;              // number of tree_treatment x heat_treatment groups (alpha varies by this)
+  int<lower=1> Ntree_trt;            // number of tree_treatment levels (recovery dispersion varies by this)
 
   // Fv/Fm is modeled on the Fv/Fm scale (not log(Fv/Fm)): the recovery
   // component below is beta and the damaged component is uniform severity
@@ -158,13 +159,15 @@ data {
   matrix[N, K] X;                                   // design matrix for the recovery-component mean
   array[N] int<lower=1, upper=Ntrees> tree_id;      // index lookup for the tree random effect
   array[N] int<lower=1, upper=Npanels> panel_id;    // index lookup for the panel random effect
-  array[N] int<lower=1, upper=Ngroups> group_id;    // index lookup for the group-specific antecedent slope
+  array[N] int<lower=1, upper=Ntree_trt> tree_trt_id;  // index lookup for the tree_treatment-specific dispersion
+  int<lower=1> Nmdays;                              // number of distinct days with an FvFm measurement
+  array[N] int<lower=1, upper=Nmdays> mday_id;      // index lookup for the measurement-day random effect
 
 }
 
 transformed data {
   
-  real U_rec = 0.9;
+  real U_rec = max(FvFm) + min(FvFm) / N;
   
 }
 
@@ -174,11 +177,13 @@ parameters {
 
   vector[K] beta;                       // regression coefficients: intercept, plus design covariates
   vector[4] alpha;                      // antecedent coefficients 
-  real l_phi;                           // recovery-component dispersion
+  vector[Ntree_trt] l_phi;              // recovery-component log dispersion, by tree_treatment
   vector[Ntrees] u_tree_std;            // non-scaled tree random effects
   vector[Npanels] u_panel_std;          // non-scaled panel effects
+  vector[Nmdays] u_day_std;             // non-scaled measurement-day effects
   real<lower=0> sigma_tree;             // sd for tree effects
   real<lower=0> sigma_panel;            // sd for panel effects
+  real<lower=0> sigma_day;              // sd for measurement-day effects
 
   simplex[Nlag] w;                      // lag weights, freely estimated (see header note)
 
@@ -211,7 +216,8 @@ transformed parameters {
         + alpha[3] * ant_wind[date_index[n]]
         + alpha[4] * ant_rad[date_index[n]]
         + u_tree_std[tree_id[n]] * sigma_tree
-        + u_panel_std[panel_id[n]] * sigma_panel;
+        + u_panel_std[panel_id[n]] * sigma_panel
+        + u_day_std[mday_id[n]] * sigma_day;
 
     // Depression below the healthy baseline, on the log(Fv/Fm) scale (strip
     // the l_Fm offset back out so this is comparable to beta[1], the
@@ -220,8 +226,9 @@ transformed parameters {
     // point -- after which the odds of damage rise with depression. This
     // responds to depression from ANY source (antecedent weather, needle
     // age, panel idiosyncrasies, ...): a branch that is already running low
-    // for whatever reason is closer to collapse.
-    real d_n = beta[1] - mu_rec[n];
+    // for whatever reason is closer to collapse -- except the
+    // measurement-day effect, which is removed here (see header note).
+    real d_n = beta[1] - (mu_rec[n] - u_day_std[mday_id[n]] * sigma_day);
     eta[n] = kappa0 + kappa1 * fmax(0.0, d_n);
   }
 
@@ -247,6 +254,8 @@ model {
   u_panel_std ~ std_normal();
   sigma_tree ~ student_t(10, 0, 1);
   sigma_panel ~ student_t(10, 0, 1);
+  u_day_std ~ std_normal();
+  sigma_day ~ student_t(10, 0, 1);
 
   w ~ dirichlet(rep_vector(1, Nlag));
 
@@ -282,7 +291,7 @@ model {
     if (pa_FvFm[n]) {
       real lp_d = log_inv_logit(eta[n]) + uniform_noise_lpdf(FvFm[n] | U_dmg, sigma_dmg);
       real lp_r = (FvFm[n] > 0 && FvFm[n] < U_rec)
-          ? log1m_inv_logit(eta[n]) + beta_proportion_scaled_lpdf(FvFm[n] | inv_logit(mu_rec[n]), exp(l_phi), U_rec)
+          ? log1m_inv_logit(eta[n]) + beta_proportion_scaled_lpdf(FvFm[n] | inv_logit(mu_rec[n]), exp(l_phi[tree_trt_id[n]]), U_rec)
           : negative_infinity();
       target += log_sum_exp(lp_d, lp_r);
     }
@@ -299,7 +308,7 @@ generated quantities {
   for (n in 1:N) {
     real lp_d = log_inv_logit(eta[n]) + uniform_noise_lpdf(FvFm[n] | U_dmg, sigma_dmg);
     real lp_r = (FvFm[n] > 0 && FvFm[n] < U_rec)
-        ? log1m_inv_logit(eta[n]) + beta_proportion_scaled_lpdf(FvFm[n] | inv_logit(mu_rec[n]), exp(l_phi), U_rec)
+        ? log1m_inv_logit(eta[n]) + beta_proportion_scaled_lpdf(FvFm[n] | inv_logit(mu_rec[n]), exp(l_phi[tree_trt_id[n]]), U_rec)
         : negative_infinity();
 
     pi_dmg[n] = inv_logit(eta[n]);
@@ -313,7 +322,7 @@ generated quantities {
 
     FvFm_rep[n] = bernoulli_rng(pi_dmg[n])
                     ? uniform_rng(0, U_dmg) + normal_rng(0, sigma_dmg)
-                    : beta_proportion_scaled_rng(inv_logit(mu_rec[n]), exp(l_phi), U_rec);
+                    : beta_proportion_scaled_rng(inv_logit(mu_rec[n]), exp(l_phi[tree_trt_id[n]]), U_rec);
   }
 
 }

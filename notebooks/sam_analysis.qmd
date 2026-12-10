@@ -260,7 +260,7 @@ str(stan_data)
 Two versions of the mixture differ only in the recovery (healthy) component, and both take the same `stan_data`:
 
 * `"beta"`: `FvFm / 0.9` is beta-distributed (`Stan/FvFm_antecedent_mixture_hazard_beta_norm.stan`). `mu_rec` is on the logit scale, and higher means healthier.
-* `"lognormal_FoFm"`: `1 - FvFm` (= Fo/Fm) is lognormal (`Stan/FvFm_antecedent_mixture_hazard_lognorm_FoFm.stan`), so no upper bound has to be chosen. `mu_rec` is log(Fo/Fm), so higher means *worse*, and `beta`/`alpha` flip sign relative to the beta version.
+* `"lognormal_FoFm"`: `1 - FvFm` (= Fo/Fm) follows a lognormal shifted by a fixed lower bound `delta_rec` (`Stan/FvFm_antecedent_mixture_hazard_lognorm_FoFm.stan`): `1 - FvFm - delta_rec ~ LogNormal(mu_rec, sigma_rec)`. Healthy Fo/Fm has essentially no readings below ~0.12, and on the log scale it is right-skewed without a shift; a shift near 0.1 makes it close to symmetric. `delta_rec = 0` gives a plain lognormal. The shift caps the recovery component at `FvFm < 1 - delta_rec`, so `delta_rec` must stay below 1 minus the largest reading (0.892, i.e. `delta_rec < 0.108`); the Stan model refuses to fit otherwise. `mu_rec` is log(Fo/Fm - `delta_rec`), so higher means *worse*, and `beta`/`alpha` flip sign relative to the beta version.
 
 `rec_sign` records that orientation (+1 when higher `mu_rec` is healthier) for any code downstream that computes the depression `d` below the healthy baseline by hand.
 
@@ -273,6 +273,10 @@ stan_files <- c(
   lognormal_FoFm = "Stan/FvFm_antecedent_mixture_hazard_lognorm_FoFm.stan"
 )
 rec_sign <- c(beta = 1, lognormal_FoFm = -1)[[rec_model]]
+
+# fixed shift (lower bound on Fo/Fm) for the lognormal_FoFm model; ignored by
+# the beta model. Try e.g. 0.08 and 0.105 as a sensitivity check
+stan_data$delta_rec <- 0.1
 
 # first compile the model using rstan
 sam_mod <- rstan::stan_model(
