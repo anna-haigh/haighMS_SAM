@@ -379,168 +379,80 @@ DHARMa::plotResiduals(
   xlab = "Heat treatment"
 )
 
+DHARMa::plotResiduals(
+  sam_dharma,
+  form = factor(dat2$needle_age[obs_idx]),
+  xlab = "needle age"
+)
+
+DHARMa::plotResiduals(
+  sam_dharma,
+  form = dat2$dayPPFD[obs_idx],
+  xlab = "PPFD"
+)
+
+DHARMa::plotResiduals(
+  sam_dharma,
+  form = factor(dat2$tree_id[obs_idx]),
+  xlab = "tree re"
+)
+
+DHARMa::plotResiduals(
+  sam_dharma,
+  form = factor(dat2$panel_id[obs_idx]),
+  xlab = "panel re"
+)
+
 ```
 
 
 
 ### Damaged-component check
 
-A parallel check for the other component: for rows the posterior assigns to damage (`p_dmg > 0.5`), `Fv` itself should look like `Normal(0, sigma_dmg)` -- and, per the identifiability note in the Stan file, should sit nowhere near the recovery component's (much larger) fitted values.
+A parallel check for the other component: for rows the posterior assigns to damage (`p_dmg > 0.5`), raw `FvFm` itself should look like the damaged component's own density, `Uniform(0, U_dmg) + Normal(0, sigma_dmg)` (the `uniform_noise_lpdf` in the Stan file) -- and, per the identifiability note there, should sit nowhere near the recovery component's (much larger) fitted values.
+
+`p_dmg` is the generated quantity in the current hazard-mixture model (`sam_fit`); it isn't computed anywhere upstream in this notebook, so we pull it with `spread_draws()` + `median_qi()` the same way the residual section above does for `mu_rec`.
 
 ```{r}
 
-damaged_idx <- tibble(n = seq_along(stan_data$Fv), Fv = stan_data$Fv, pa_FvFm = stan_data$pa_FvFm) |>
+pdmg_med <- sam_fit |>
+  spread_draws(p_dmg[n]) |>
+  group_by(n) |>
+  median_qi(p_dmg, .width = 0.90) |>
+  select(n, p_dmg)
+
+damaged_idx <- tibble(n = seq_along(stan_data$FvFm), FvFm = stan_data$FvFm, pa_FvFm = stan_data$pa_FvFm) |>
   left_join(pdmg_med, by = "n") |>
   filter(pa_FvFm == 1, p_dmg > 0.5) |>
   pull(n)
 
-sigma_dmg_summary <- sam_fit |>
-  spread_draws(sigma_dmg) |>
-  median_qi(sigma_dmg, .width = 0.90)
+dmg_pars_summary <- sam_fit |>
+  spread_draws(U_dmg, sigma_dmg) |>
+  median_qi(U_dmg, sigma_dmg, .width = 0.90)
 
-tibble(Fv = stan_data$Fv[damaged_idx]) |>
-  ggplot(aes(Fv)) +
+# density of y = s + e, s ~ Uniform(0, u), e ~ Normal(0, sigma) -- matches
+# uniform_noise_lpdf() in the Stan file, just without the log-space tricks
+# needed there for numerical stability
+duniform_noise <- function(y, u, sigma) {
+  (pnorm((y) / sigma) - pnorm((y - u) / sigma)) / u
+}
+
+tibble(FvFm = stan_data$FvFm[damaged_idx]) |>
+  ggplot(aes(FvFm)) +
   geom_histogram(aes(y = after_stat(density)), bins = 20) +
   stat_function(
-    fun = dnorm,
-    args = list(mean = 0, sd = sigma_dmg_summary$sigma_dmg),
+    fun = duniform_noise,
+    args = list(u = dmg_pars_summary$U_dmg, sigma = dmg_pars_summary$sigma_dmg),
     color = "firebrick"
   ) +
   labs(
-    x = "Raw Fv (rows with posterior P(damaged) > 0.5)",
+    x = "Raw FvFm (rows with posterior P(damaged) > 0.5)",
     y = "Density",
     title = "Damaged-component fit check"
   )
 
 ```
 
-### Residuals vs. fitted
-
-```{r}
-
-ggplot(resid_summary, aes(mu, resid)) +
-  geom_pointinterval(aes(ymin = .lower_resid, ymax = .upper_resid), alpha = 0.3) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  geom_smooth(se = FALSE) +
-  labs(
-    x = "Fitted mean log(Fv/Fm)",
-    y = "Residual (observed - fitted), posterior median + 90% interval"
-  )
-
-```
-
-### Residuals vs. the fixed explanatory variables
-
-`needle_age` is continuous; `tree_treatment` and `heat_treatment` are categorical, so they get boxplots of the residual medians by level instead of a scatterplot.
-
-```{r}
-
-ggplot(resid_summary, aes(needle_age, resid)) +
-  geom_boxplot() +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  labs(x = "Needle age", y = "Residual (median + 90% interval)")
-
-```
-
-```{r}
-
-resid_summary |>
-  pivot_longer(
-    cols = c(tree_treatment, heat_treatment),
-    names_to = "variable", values_to = "level"
-  ) |>
-  ggplot(aes(level, resid)) +
-  geom_boxplot() +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  facet_wrap(~ variable, scales = "free_x") +
-  labs(x = NULL, y = "Residual (median)")
-
-```
-
-### Residuals vs. the cumulative antecedent variables
-
-```{r}
-
-resid_summary |>
-  pivot_longer(
-    cols = c(ant_Tmax, ant_Tmin, ant_VPD),
-    names_to = "variable", values_to = "value"
-  ) |>
-  ggplot(aes(value, resid)) +
-  geom_pointinterval(aes(ymin =.lower_resid, ymax = .upper_resid), alpha = 0.3) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  geom_smooth(se = FALSE) +
-  facet_wrap(~ variable, scales = "free_x") +
-  labs(x = "Cumulative (antecedent) value, standardized", y = "Residual (median + 90% interval)")
-
-```
-
-### Residuals by tree and by date
-
-If the left tail of the residual distribution is driven by a handful of trees or a specific stretch of dates (e.g. an unmodeled stress event), it should show up as a cluster of low residuals concentrated in a few `tree_id` boxplots or a localized dip in the residual-vs-date trend, rather than a uniform spread across both.
-
-```{r}
-
-resid_summary |>
-  mutate(tree_id = as.factor(dat2$tree_id)) |>
-  ggplot(aes(tree_id, resid)) +
-  geom_boxplot() +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  labs(x = "Tree ID", y = "Residual (median)") +
-  theme(axis.text.x = element_text(angle = 90, hjust = 1))
-
-ggplot(resid_summary, aes(date_index, resid)) +
-  geom_pointinterval(aes(ymin = .lower_resid, ymax = .upper_resid), alpha = 0.3) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  geom_smooth(se = FALSE) +
-  labs(
-    x = "Date index (days since first measurement)",
-    y = "Residual (median + 90% interval)"
-  )
-
-```
-
-## The piecewise-linear Tmax relationship
-
-`mu` includes a hinge term for `ant_Tmax`: `alpha[g, 1] * (ant_Tmax - tau_Tmax) + delta_Tmax * fmax(0, ant_Tmax - tau_Tmax)` -- slope `alpha[g, 1]` below the threshold `tau_Tmax`, slope `alpha[g, 1] + delta_Tmax` above it, where `g` is the row's `tree_treatment x heat_treatment` group. The hinge location (`tau_Tmax`) and the slope change above it (`delta_Tmax`) are shared across groups; only the baseline slope `alpha[g, 1]` differs by group, so this traces out one line per group, all with the same kink location. To see that shape on its own, we hold every other term in `mu` out and evaluate just this component across a grid of `ant_Tmax` values. `spread_draws()` + `crossing()` cross every posterior draw of `alpha[g, 1]`/`delta_Tmax`/ `tau_Tmax` with the grid in one tidy step, so `median_qi()` + `geom_lineribbon()` reflect the full posterior uncertainty in the kink itself, per group.
-
-```{r}
-#| label: "threshold"
-
-
-Tmax_grid <- seq(
-  min(stan_data$Tmax), max(stan_data$Tmax),
-  length.out = 100
-)
-
-# map the integer group index (g) used by Stan back onto the
-# tree_treatment x heat_treatment label it corresponds to
-group_labels <- tibble(
-  g = seq_along(levels(group_id)),
-  group = levels(group_id)
-)
-
-Tmax_draws <- sam_fit |>
-  spread_draws(alpha[g, k], beta[k], tau_Tmax, delta_Tmax) |>
-  filter(k == 1) |>
-  crossing(ant_Tmax = Tmax_grid) |>
-  mutate(effect = beta + alpha * (ant_Tmax - tau_Tmax) + delta_Tmax * pmax(0, ant_Tmax - tau_Tmax))
-
-Tmax_partial <- Tmax_draws |>
-  group_by(g, ant_Tmax) |>
-  median_qi(effect, .width = 0.90) |>
-  left_join(group_labels, by = "g")
-
-ggplot(Tmax_partial, aes(ant_Tmax, effect, color = group, fill = group)) +
-  geom_lineribbon(aes(ymin = .lower, ymax = .upper), alpha = 0.3) +
-  labs(
-    x = "Cumulative (antecedent) Tmax, standardized",
-    y = "Partial effect on log(Fv/Fm)",
-    color = "Tree x heat treatment",
-    fill = "Tree x heat treatment"
-  )
-
-```
 
 ## Lag weights (`w`)
 
