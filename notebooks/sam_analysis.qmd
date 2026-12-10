@@ -30,13 +30,21 @@ dat <- dat %>% mutate(across(
 #| warning: false
 #| message: false
 
-ggplot(dat, aes(x = (Fm - Fo) / Fm)) +
+ggplot(dat, aes(x = FvFm)) +
   geom_histogram()
 
-ggplot(dat, aes(x = max_airtemp, y = log(Fm - Fo) - log(Fm))) +
+ggplot(dat, aes(x = FvFm, fill = heat_treatment)) +
+  facet_wrap(vars(tree_treatment)) +
+  geom_density(alpha = 0.3)
+
+ggplot(dat, aes(x = max_airtemp, y = FvFm)) +
   geom_point(aes(color = tree_treatment, shape = heat_treatment)) +
-  geom_smooth(aes(color = tree_treatment)) +
-  ylim(c(-2, 0))
+  geom_smooth(aes(color = tree_treatment))
+
+ggplot(dat, aes(x = mean_vap, y = FvFm)) +
+  geom_point(aes(color = tree_treatment, shape = heat_treatment)) +
+  geom_smooth(aes(color = tree_treatment))
+  
 ```
 
 We need to structure the data in a particular way to feed into the model code. The important parts are:
@@ -171,7 +179,7 @@ dat2 <- dat2 |>
 ```{r}
 
 # have to first change the na.action
-curr_na <- options("na.action")
+curr_na <- getOption("na.action")
 options(na.action = 'na.pass')
 # design matrix
 X <- model.matrix(
@@ -195,6 +203,20 @@ group_id <- interaction(dat2$tree_treatment, dat2$heat_treatment, drop = TRUE) |
 heat_id <- as.integer(as.factor(dat2$heat_treatment))
 heat_id[is.na(heat_id)] <- 1
 
+# tree_treatment index for the recovery-component dispersion (l_phi) in the
+# Stan model. Rows with a missing tree_treatment have no FvFm measurement, so
+# the placeholder level 1 never enters the likelihood (same trick as heat_id)
+tree_trt_id <- as.integer(as.factor(dat2$tree_treatment))
+tree_trt_id[is.na(tree_trt_id)] <- 1
+
+# measurement-day index for the day random effect: one level per calendar
+# day with at least one FvFm reading (not every day of the latent weather
+# process). Rows without a reading get placeholder level 1, which never
+# enters the likelihood
+mday_levels <- sort(unique(dat2$date[dat2$pa_FvFm]))
+mday_id <- match(dat2$date, mday_levels)
+mday_id[is.na(mday_id) | !dat2$pa_FvFm] <- 1
+
 # reset the na.action
 options(na.action = curr_na)
 
@@ -204,6 +226,7 @@ stan_data <- list(
   Ntrees = nlevels(tree_id),   # don't count the NA level
   Npanels = nlevels(panel_id), # don't count the NA level
   Ngroups = nlevels(group_id),
+  Ntree_trt = nlevels(as.factor(dat2$tree_treatment)),
   Nheat = nlevels(as.factor(dat2$heat_treatment)),
   heat_id = heat_id,
   Nlag = Nlag,
@@ -222,7 +245,10 @@ stan_data <- list(
   X = X,
   tree_id = as.integer(tree_id),
   panel_id = as.integer(panel_id),
-  group_id = as.integer(group_id)
+  group_id = as.integer(group_id),
+  tree_trt_id = tree_trt_id,
+  Nmdays = length(mday_levels),
+  mday_id = mday_id
 )
 
 str(stan_data)
@@ -231,10 +257,26 @@ str(stan_data)
 
 ## Fitting the model
 
+Two versions of the mixture differ only in the recovery (healthy) component, and both take the same `stan_data`:
+
+* `"beta"`: `FvFm / 0.9` is beta-distributed (`Stan/FvFm_antecedent_mixture_hazard_beta_norm.stan`). `mu_rec` is on the logit scale, and higher means healthier.
+* `"lognormal_FoFm"`: `1 - FvFm` (= Fo/Fm) is lognormal (`Stan/FvFm_antecedent_mixture_hazard_lognorm_FoFm.stan`), so no upper bound has to be chosen. `mu_rec` is log(Fo/Fm), so higher means *worse*, and `beta`/`alpha` flip sign relative to the beta version.
+
+`rec_sign` records that orientation (+1 when higher `mu_rec` is healthier) for any code downstream that computes the depression `d` below the healthy baseline by hand.
+
 ```{r}
+# choose the recovery component: "beta" or "lognormal_FoFm"
+rec_model <- "lognormal_FoFm"
+
+stan_files <- c(
+  beta = "Stan/FvFm_antecedent_mixture_hazard_beta_norm.stan",
+  lognormal_FoFm = "Stan/FvFm_antecedent_mixture_hazard_lognorm_FoFm.stan"
+)
+rec_sign <- c(beta = 1, lognormal_FoFm = -1)[[rec_model]]
+
 # first compile the model using rstan
 sam_mod <- rstan::stan_model(
-  file = here("Stan/FvFm_antecedent_mixture_hazard_beta_norm.stan")
+  file = here(stan_files[[rec_model]])
 )
 
 # now sample from the model by feeding in the data
@@ -250,21 +292,6 @@ smry <- summary(sam_fit)
 ```
 
 ## Checking the fit
-
-`rstan` saves `transformed parameters` by default, so `mu`, the lag weights (`w_Tmax`/`w_Tmin`/`w_VPD`), and the cumulative antecedent series (`ant_Tmax`/`ant_Tmin`/`ant_VPD`) are all already sitting in `sam_fit`. We can use `tidybayes::spread_draws()` + `median_qi()` to turn posterior draws straight into tidy median + 90% interval summaries and `bayesplot` for a quick, off-the-shelf look at the lag weights straight from the `stanfit` object.
-
-```{r}
-
-# only rows with an actual paired FvFm measurement have a real residual
-obs_idx <- which(stan_data$pa_FvFm == 1)
-
-# posterior-mean antecedent series, to attach to each observed row by date_index
-ant_means <- rstan::extract(sam_fit, pars = c("ant_Tmax", "ant_Tmin", "ant_VPD")) |>
-  map(colMeans) |>
-  as_tibble() |>
-  mutate(date_index = row_number())
-
-```
 
 ### Posterior predictive checks
 
@@ -311,48 +338,46 @@ ppc_stat_grouped(
 
 ### Residual draws and a per-observation summary
 
-In the mixture, every observed row's likelihood contribution blends two components, so there's no single `resid = Fv[n] - fitted[n]` the way there was under `FvFm_antecedent.stan`. These diagnostics restrict to rows that the posterior assigns (comfortably) to the recovery component -- `Fv > 0` and a low posterior `p_dmg` -- so `log(Fv[n]) - mu_rec[n]` is a meaningful residual there; a parallel check for the damaged component follows below. We use `spread_draws()` to pull `mu_rec[n]` and `p_dmg[n]` out in tidy long form, and `median_qi()` collapses each row's draws down to a median and a 90% interval in one step.
+Randomized quantile residuals via `DHARMa`: each observed `FvFm` is placed within its own posterior-predictive distribution (the `FvFm_rep` draws for that row), so a well-calibrated model gives residuals that are Uniform(0, 1) everywhere, including within each treatment group. This works even though the response is a mixture, where raw (observed - fitted) residuals are hard to read.
 
 ```{r}
+#| label: dharma-residuals
 
-mu_summary <- sam_fit |>
-  spread_draws(mu_rec[n]) |>
-  group_by(n) |>
-  median_qi(mu_rec, .width = 0.90) |>
-  rename(mu = mu_rec)
+# DHARMa wants simulations as an Nobs x Nsim matrix, so transpose the
+# draws x Nobs matrix of posterior-predictive replicates
+sam_dharma <- DHARMa::createDHARMa(
+  simulatedResponse = t(y_rep),
+  observedResponse = y_obs,
+  fittedPredictedResponse = apply(y_rep, 2, median),
+  integerResponse = FALSE
+)
 
-pdmg_med <- sam_fit |>
-  spread_draws(p_dmg[n]) |>
-  group_by(n) |>
-  median_qi(p_dmg, .width = 0.90) |>
-  select(n, p_dmg)
+# overall QQ (uniformity) plot and residuals vs. predicted
+plot(sam_dharma)
 
-# "recovery-dominated": an actual observation, Fv > 0 (so log(Fv) is even
-# defined), and posterior P(damaged) comfortably low -- these diagnostics
-# describe the healthy mode's fit, not the mixture's own allocation
-recovery_idx <- tibble(n = seq_along(stan_data$Fv), Fv = stan_data$Fv, pa_FvFm = stan_data$pa_FvFm) |>
-  left_join(pdmg_med, by = "n") |>
-  filter(pa_FvFm == 1, Fv > 0, p_dmg < 0.1) |>
-  pull(n)
+# residuals by tree_treatment x heat_treatment group, then by each
+# treatment on its own
+DHARMa::plotResiduals(
+  sam_dharma,
+  form = as.factor(stan_data$group_id[obs_idx]),
+  xlab = "Tree x heat treatment group"
+)
 
-# residuals only make sense for recovery-dominated rows; computing the
-# quantile summary on just those rows and then left_join-ing onto every row
-# (below) leaves resid/resid.lower/resid.upper as NA elsewhere, rather than
-# erroring on all-NA groups or mismatching row counts against dat2
-resid_obs <- sam_fit |>
-  spread_draws(mu_rec[n]) |>
-  filter(n %in% recovery_idx) |>
-  mutate(resid = log(stan_data$Fv[n]) - mu_rec) |>
-  group_by(n) |>
-  median_qi(resid, .width = 0.90) |>
-  select(n, resid, .lower, .upper)
+DHARMa::plotResiduals(
+  sam_dharma,
+  form = factor(dat2$tree_treatment[obs_idx]),
+  xlab = "Tree treatment"
+)
 
-resid_summary <- mu_summary |>
-  left_join(resid_obs, by = "n", suffix = c("_mu", "_resid")) |>
-  bind_cols(dat2[, c("tree_treatment", "heat_treatment", "needle_age", "date_index", "Fo", "Fm", "FvFm")]) |>
-  left_join(ant_means, by = "date_index")
+DHARMa::plotResiduals(
+  sam_dharma,
+  form = factor(dat2$heat_treatment[obs_idx]),
+  xlab = "Heat treatment"
+)
 
 ```
+
+
 
 ### Damaged-component check
 
@@ -538,19 +563,19 @@ ggplot(weight_summary, aes(lag, weight)) +
 
 ## Heat waves and the probability of tipping into the damaged component
 
-The model has no direct heat-wave term: a heat wave changes `P(damaged)` only through the recovery mean. Hot days raise the antecedent temperature `ant_Tmax`, which shifts `mu_rec` by `alpha[g] * ant_Tmax`. The drop below the healthy baseline, `d = beta[1] - mu_rec`, then feeds the hazard, `logit(pi) = kappa0 + kappa1 * max(0, d)`. To trace that out, we build hypothetical antecedent windows:
+The model has no direct heat-wave term: a heat wave changes `P(damaged)` only through the recovery mean. Hot days raise the antecedent temperature `ant_Tmax`, which shifts `mu_rec` by `alpha[g] * ant_Tmax`. The drop below the healthy baseline, `d = beta[1] - mu_rec` (or `mu_rec - beta[1]` for the lognormal Fo/Fm model), then feeds the hazard, `logit(pi) = kappa0 + kappa1 * max(0, d)`. To trace that out, we build hypothetical antecedent windows:
 
 * **Length** `L`: the `L` days just before the measurement (lags `1:L`) all reach the heat-wave Tmax, and the rest of the `Nlag`-day window sits at the mean Tmax (0 on the standardized scale). So `ant_Tmax = z * sum(w_Tmax[1:L])`, where `z` is the standardized heat-wave Tmax. The window is only `Nlag` days long, so the model can't tell heat waves longer than `Nlag` days apart from one of exactly `Nlag` days.
 * **Severity**: the heat-wave daily Tmax, in °C, from the mean up to the hottest day in the record. Values beyond the observed range would be extrapolation.
 
-All other terms are fixed at a typical needle for each `tree_treatment x heat_treatment` group. The design row is the group's average over observed rows, which covers its needle-age mix, and `dayPPFD` is near its mean. Tree and panel random effects are set to 0. Each posterior draw goes through the whole calculation, so the ribbons (90% intervals) include uncertainty in the lag weights, `alpha`, `beta` and `kappa`.
+All other terms are fixed at a typical needle for each `tree_treatment x heat_treatment` group. The design row is the group's average over observed rows, which covers its needle-age mix, and `dayPPFD` is near its mean. Tree, panel and measurement-day random effects are set to 0. Each posterior draw goes through the whole calculation, so the ribbons (90% intervals) include uncertainty in the lag weights, `alpha`, `beta` and `kappa`.
 
 ```{r}
 #| label: heatwave-tipping
 #| fig-width: 9
 #| fig-height: 6
 
-post <- rstan::extract(sam_fit, pars = c("beta", "alpha", "w_Tmax", "kappa0", "kappa1"))
+post <- rstan::extract(sam_fit, pars = c("beta", "alpha", "w", "kappa0", "kappa1"))
 
 Tmax_mean <- unname(weather_means["Tmax"])
 Tmax_sd   <- unname(weather_sds["Tmax"])
@@ -567,13 +592,14 @@ Xbar <- sapply(hw_groups, function(g) {
 })
 
 # depression below baseline from the fixed effects alone, before any
-# antecedent heat (draws x groups)
-dep0 <- post$beta[, 1] - post$beta %*% Xbar
+# antecedent heat (draws x groups). rec_sign flips it for the lognormal
+# Fo/Fm model, where d = mu_rec - beta[1]
+dep0 <- rec_sign * (post$beta[, 1] - post$beta %*% Xbar)
 colnames(dep0) <- hw_groups
 
 # total lag weight on the L most recent days (draws x Nlag); column L is the
 # weight a heat wave of length L ending the day before measurement receives
-cum_w <- t(apply(post$w_Tmax, 1, cumsum))
+cum_w <- t(apply(post$w, 1, cumsum))
 
 hw_labels <- tibble(g = hw_groups, group = levels(group_id)[hw_groups])
 
@@ -584,7 +610,7 @@ hw_pred <- crossing(
 ) |>
   mutate(p = pmap(list(hw_length, Tmax_C, g), function(L, Tc, g) {
     ant <- cum_w[, L] * (Tc - Tmax_mean) / Tmax_sd
-    d <- dep0[, as.character(g)] - post$alpha[, g] * ant
+    d <- dep0[, as.character(g)] - rec_sign * post$alpha[, g] * ant
     plogis(post$kappa0 + post$kappa1 * pmax(0, d))
   })) |>
   mutate(
