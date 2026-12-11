@@ -326,7 +326,7 @@ ppc_stat_2d(y_obs, y_rep, stat = c("mean", "sd")) +
 
 ```
 
-Splitting this by `tree_treatment x heat_treatment` group checks something specific to the recent simplification: now that `alpha` is shared across groups rather than group-specific, does the model still reproduce each group's damage rate, or does pooling the antecedent slopes cost it the ability to tell a heavily-damaged group from a lightly-damaged one?
+Splitting this by `tree_treatment x heat_treatment` group checks something specific to the current parameterization: `alpha1` (the antecedent Tmax slope) now varies by group while `alpha_rest` (VAP/wind/radiation) stays pooled, so does the model reproduce each group's damage rate, or does pooling the non-Tmax antecedent slopes cost it the ability to tell a heavily-damaged group from a lightly-damaged one?
 
 ```{r}
 
@@ -479,19 +479,19 @@ ggplot(weight_summary, aes(lag, weight)) +
 
 ## Heat waves and the probability of tipping into the damaged component
 
-The model has no direct heat-wave term: a heat wave changes `P(damaged)` only through the recovery mean. Hot days raise the antecedent temperature `ant_Tmax`, which shifts `mu_rec` by `alpha[g] * ant_Tmax`. The drop below the healthy baseline, `d = beta[1] - mu_rec` (or `mu_rec - beta[1]` for the lognormal Fo/Fm model), then feeds the hazard, `logit(pi) = kappa0 + kappa1 * max(0, d)`. To trace that out, we build hypothetical antecedent windows:
+The model has no direct heat-wave term: a heat wave changes `P(damaged)` only through the recovery mean. Hot days raise the antecedent temperature `ant_Tmax`, which shifts `mu_rec` by `alpha1[g] * ant_Tmax` (group-specific). The drop below the healthy baseline, `d = beta[1] - mu_rec` (or `mu_rec - beta[1]` for the lognormal Fo/Fm model), then feeds the hazard, `logit(pi) = kappa0 + kappa1 * max(0, d)`. To trace that out, we build hypothetical antecedent windows:
 
 * **Length** `L`: the `L` days just before the measurement (lags `1:L`) all reach the heat-wave Tmax, and the rest of the `Nlag`-day window sits at the mean Tmax (0 on the standardized scale). So `ant_Tmax = z * sum(w_Tmax[1:L])`, where `z` is the standardized heat-wave Tmax. The window is only `Nlag` days long, so the model can't tell heat waves longer than `Nlag` days apart from one of exactly `Nlag` days.
 * **Severity**: the heat-wave daily Tmax, in °C, from the mean up to the hottest day in the record. Values beyond the observed range would be extrapolation.
 
-All other terms are fixed at a typical needle for each `tree_treatment x heat_treatment` group. The design row is the group's average over observed rows, which covers its needle-age mix, and `dayPPFD` is near its mean. Tree, panel and measurement-day random effects are set to 0. Each posterior draw goes through the whole calculation, so the ribbons (90% intervals) include uncertainty in the lag weights, `alpha`, `beta` and `kappa`.
+All other terms are fixed at a typical needle for each `tree_treatment x heat_treatment` group. The design row is the group's average over observed rows, which covers its needle-age mix, and `dayPPFD` is near its mean. Tree, panel and measurement-day random effects are set to 0. Each posterior draw goes through the whole calculation, so the ribbons (90% intervals) include uncertainty in the lag weights, `alpha1`, `beta` and `kappa`.
 
 ```{r}
 #| label: heatwave-tipping
 #| fig-width: 9
 #| fig-height: 6
 
-post <- rstan::extract(sam_fit, pars = c("beta", "alpha", "w", "kappa0", "kappa1"))
+post <- rstan::extract(sam_fit, pars = c("beta", "alpha1", "alpha_rest", "w", "kappa0", "kappa1"))
 
 Tmax_mean <- unname(weather_means["Tmax"])
 Tmax_sd   <- unname(weather_sds["Tmax"])
@@ -526,7 +526,7 @@ hw_pred <- crossing(
 ) |>
   mutate(p = pmap(list(hw_length, Tmax_C, g), function(L, Tc, g) {
     ant <- cum_w[, L] * (Tc - Tmax_mean) / Tmax_sd
-    d <- dep0[, as.character(g)] - rec_sign * post$alpha[, g] * ant
+    d <- dep0[, as.character(g)] - rec_sign * post$alpha1[, g] * ant
     plogis(post$kappa0 + post$kappa1 * pmax(0, d))
   })) |>
   mutate(

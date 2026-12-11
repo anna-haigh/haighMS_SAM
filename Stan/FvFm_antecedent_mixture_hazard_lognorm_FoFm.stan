@@ -68,6 +68,7 @@ data {
   int<lower=1> K;                    // columns in the mean design matrix. Intercept must be column 1
   int<lower=1> Npanels;              // Number of unique panels/branches tracked
   int<lower=1> Ntree_trt;            // number of tree_treatment levels (recovery dispersion varies by this)
+  int<lower=1> Ngroups;              // number of tree_treatment x heat_treatment groups (alpha1 varies by this)
 
   // Fv/Fm on the raw scale (can legitimately be <= 0). The recovery
   // component models 1 - FvFm (= Fo/Fm); the damaged component models FvFm.
@@ -87,6 +88,7 @@ data {
   array[N] int<lower=1, upper=Ntrees> tree_id;      // index lookup for the tree random effect
   array[N] int<lower=1, upper=Npanels> panel_id;    // index lookup for the panel random effect
   array[N] int<lower=1, upper=Ntree_trt> tree_trt_id;  // index lookup for the tree_treatment-specific dispersion
+  array[N] int<lower=1, upper=Ngroups> group_id;    // index lookup for the group-specific antecedent Tmax slope
   int<lower=1> Nmdays;                              // number of distinct days with an FvFm measurement
   array[N] int<lower=1, upper=Nmdays> mday_id;      // index lookup for the measurement-day random effect
 
@@ -111,7 +113,8 @@ parameters {
   // --- recovery component mean, with the antecedent (SAM) structure
 
   vector[K] beta;                       // regression coefficients: intercept, plus design covariates
-  vector[4] alpha;                      // antecedent coefficients 
+  vector[Ngroups] alpha1;               // antecedent Tmax coefficient, varies by tree x heat treatment group
+  vector[3] alpha_rest;                 // antecedent coefficients for VAP, wind, radiation (shared across groups)
   vector<lower=0>[Ntree_trt] sigma_rec; // recovery-component log-scale SD of Fo/Fm, by tree_treatment
   vector[Ntrees] u_tree_std;            // non-scaled tree random effects
   vector[Npanels] u_panel_std;          // non-scaled panel effects
@@ -146,10 +149,10 @@ transformed parameters {
 
   for (n in 1:N) {
     mu_rec[n] = X[n, ] * beta
-        + alpha[1] * ant_Tmax[date_index[n]]
-        + alpha[2] * ant_VAP[date_index[n]]
-        + alpha[3] * ant_wind[date_index[n]]
-        + alpha[4] * ant_rad[date_index[n]]
+        + alpha1[group_id[n]] * ant_Tmax[date_index[n]]
+        + alpha_rest[1] * ant_VAP[date_index[n]]
+        + alpha_rest[2] * ant_wind[date_index[n]]
+        + alpha_rest[3] * ant_rad[date_index[n]]
         + u_tree_std[tree_id[n]] * sigma_tree
         + u_panel_std[panel_id[n]] * sigma_panel
         + u_day_std[mday_id[n]] * sigma_day;
@@ -176,14 +179,13 @@ model {
   // log(0.19) =~ -1.66 at delta_rec = 0. This prior covers that whole range.
   beta[1] ~ normal(-2, 1);
   beta[2:K] ~ normal(0, 1);
-  // Kept tight (sd = 0.5, tightened down from an earlier normal(0, 2)) now
-  // that alpha is a vector[Ngroups] (expected Ngroups = 4: tree_treatment x
-  // heat_treatment) -- same reasoning as when it was tightened for the
-  // (now-removed) Tmax/Tmin/VPD vector: independent per-group slopes have
-  // more freedom to trade off against each other than a single shared
-  // scalar did, and this is the richer group-specific version that earlier
-  // showed mixing problems on its own, so keep the tight prior as insurance.
-  alpha ~ normal(0, 0.5);
+  // alpha1 (Tmax) is a vector[Ngroups] (expected Ngroups = 4: tree_treatment
+  // x heat_treatment); kept at the same tight sd = 0.5 as alpha_rest since
+  // independent per-group slopes have more freedom to trade off against
+  // each other than a single shared scalar did, and an earlier fully
+  // group-specific alpha vector showed mixing problems on its own.
+  alpha1 ~ normal(0, 0.5);
+  alpha_rest ~ normal(0, 0.5);
   // Healthy Fo/Fm spans roughly 0.14-0.29: a log-scale SD of ~0.2 with no
   // shift, ~0.35 at delta_rec = 0.1.
   sigma_rec ~ normal(0, 0.5);
