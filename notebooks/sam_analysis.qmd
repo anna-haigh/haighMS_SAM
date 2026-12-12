@@ -81,7 +81,7 @@ first_day <- dat |>
   pull(date) |> min()
 
 weather <- weather |>
-  filter(date >= (first_day - 5))
+  filter(date >= (first_day - Nlag))
 
 # standardize the weather covariates before building the lag matrices, so
 # the antecedent weights/coefficients are estimated on a common, unitless

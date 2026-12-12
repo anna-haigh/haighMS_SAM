@@ -1,0 +1,181 @@
+---
+format:
+  pdf:
+    keep-tex: true
+---
+
+## Methods
+
+
+To evaluate the lag structure and cumulative effect of temperature on $F_v/F_m$, we employed a stochastic antecedent modeling approach (Ogle et al., 2015). Healthy leaves generally emit signals with $F_v/F_m \in [0.75, 0.85]$. Damaged leaves with $F_v/F_m$ below 0.75 can either recover to healthy levels or senesce, with decay of $F_v/F_m$ toward zero over short (minutes) to moderate time scales (days to weeks) depending on the type and severity of the stressor (CITE). This can lead to a raw $F_v/F_m$ distribution with an extremely heavy left tail (a *slab* extending from $\sim$ 0.5 to below zero). To account for this in our modeling, we fitted a two-component mixture model, with one component a lognormal model on $1 - F_v/F_m = F_o/F_m$ and the other a uniform distribution with extra noise. The uniform distribution is on $F_v/F_m \in (0, U_\text{dmg})$ where $U_\text{dmg}$ is the threshold at which damaged leaves fail to recover. This blends with the tail of the flipped and shifted lognormal distribution to give the heavy slab from zero up toward healthy levels of $F_v/F_m$. The extra noise convolved with the uniform damaged component allows for measurement error that yields $F_v/F_m$ readings below zero.
+
+We modeled the median (mean on the log scale) of the flipped and shifted lognormal distribution (the healthy/recovery component) using a stochastic antecedent structure of maximum daytime temperature, mean daytime vapor air pressure, mean daytime wind speed, and mean incoming radiation. Each weather variable was standardized (centered and scaled by its standard deviation) before constructing the antecedent terms. We included the experimental treatments as usual fixed effects, but allowed the cumulative effect of maximum temperature over $\ell = 5$ lags to vary by the irrigation and heat treatments. We assumed that the memory effects ($w_{l}$ defined below) were constant over treatments and shared across weather variables. That is, we assumed that the weather from two days prior was equally important across weather variables, rather than allowing temperature from two days prior be of relatively greater influence while radiation from four days prior was of greatest relative influence, say.
+
+For the healthy component, we assumed
+
+$$
+\begin{aligned} 
+\log(1 - y_{t,i,j,k,b,n} - c) &= \mu_{t,i,j,k,b} + \epsilon_{t,i,j,k,b,n}, \qquad \epsilon_{t,i,j,k,b,n} \sim \mathcal{N}(0, \sigma_i^2) \\[6pt] 
+\mu_{t,i,j,k,b} &= m_{i,j} + \mathbf{x}_{t,k,b}^\top \boldsymbol{\beta} + \alpha_{i,j}^{\text{Tmax}} A_t^{\text{Tmax}} + \alpha^\text{VAP} A_t^\text{VAP} + \alpha^\text{wind}A_t^\text{wind} + \alpha^\text{rad}A_t^\text{rad} + V_{t,k,b} \end{aligned}
+$$
+
+where $c = 0.1$ is a fixed lower bound on $F_o/F_m = 1 - F_v/F_m$ in the healthy component, so that the healthy component is bounded above at $F_v/F_m < 1 - c$. The shift makes the distribution of $\log(F_o/F_m - c)$ for healthy needles approximately symmetric. In the above equation, $\mathbf{x}_{t,k,b}$ is the vector of fixed-effect covariates with coefficient vector $\boldsymbol\beta$: standardized mean daily photosynthetic photon flux density (PPFD), which varies by branch, but not over time, and the needle age (old or young). The term $m_{i,j}$ is the log-mean $F_o/F_m$ for irrigation treatment $i$ and heat treatment $j$. The coefficient $\alpha_{i,j}^\text{Tmax}$ is the cumulative effect of maximum temperature over the preceding $\ell$ days for irrigation treatment $i$ and heat treatment $j$. The antecedent term,
+
+$$A_t^\text{Tmax} = \sum_{l=1}^\ell w_{l} T_{t-l}^\text{max}$$
+
+assumes the weights $w_{l}$ over time lags $l = 1,2,\ldots,\ell$ sum to one, giving $\alpha_{i,j}^\text{Tmax}$ the interpretation of the total or cumulative effect of temperature over the memory of the system. The other antecedent terms follow the same structure and the weights are assumed to be shared. Finally, the term
+
+$$
+V_{t,k,b} = u_k^\text{tree} + u_b^\text{branch} + u_t^\text{day}
+$$
+are varying intercepts by tree, branch, and day, with $u_k^\text{tree} \sim \mathcal{N}(0, \sigma_\text{tree}^2)$, $u_b^\text{branch} \sim \mathcal{N}(0, \sigma_\text{branch}^2)$, and $u_t^\text{day} \sim \mathcal{N}(0, \sigma_\text{day}^2)$. The varying intercepts for the day account for day-level effects, such as instrument calibration, that can induce correlation among measurements taken on the same day. The error term $\epsilon_{t,i,j,k,b,n}$ is specific to needle $n$ on branch $b$ of tree $k$ measured at time point $t$, and its standard deviation $\sigma_i$ varies by irrigation treatment.
+
+We then assumed that the probability of tipping into the senescence component depended on how far a given needle's $F_v/F_m$ dropped below a baseline. Specifically, we modeled the hazard-like component as
+
+$$\operatorname{logit}(\theta_{t,i,j,k,b}) = \kappa_0 + \kappa_1 \max(0, \delta_{t,i,j,k,b})$$
+
+where $\theta_{t,i,j,k,b}$ is the probability that a given leaf on branch $b$ of tree $k$ that received heat treatment $j$ and irrigation treatment $i$ has comes from the damaged component of the model. The term $\delta_{t,i,j,k,b} = \mu_{t,i,j,k,b} - u_t^\text{day} - m_\text{cntrl}$, where $m_\text{cntrl}$ is the expected $\log(F_o/F_m - c)$ for new needles on unirrigated, unheated (control) trees at average PPFD and average antecedent weather. That is, the day level effects that we assume come from things like instrument calibration and the light environment on a given day, are removed from the hazard model, but, as the median drops below the estimated median $F_v/F_m$ for the needles under the control condition, the risk of irreversible damage increases (note the sign change in the hazard model since $\mu$ is modeled on $1 - F_v/F_m$).
+
+Putting all the components together, we modeled
+
+$$y_{t,i,j,k,b,n} \sim \theta_{t,i,j,k,b} \, \text{UnifNoise}(0, U_\text{dmg}, \sigma_\text{dmg}) + (1 - \theta_{t,i,j,k,b}) \, \text{LogNormal}_{(-)}(\mu_{t,i,j,k,b}, \sigma_i, c)$$
+
+where $\text{UnifNoise}(0, U_\text{dmg}, \sigma_\text{dmg})$ denotes the distribution of $s + e$ with $s \sim \text{Uniform}(0, U_\text{dmg})$ and measurement error $e \sim \mathcal{N}(0, \sigma_\text{dmg}^2)$, and $\text{LogNormal}_{(-)}(\mu, \sigma, c)$ denotes a flipped and shifted lognormal distribution, defined by $1 - y - c \sim \text{LogNormal}(\mu, \sigma)$. Readings with $y \le 0$ receive likelihood only from the damaged component.
+
+We used weakly informative priors for most parameters except the upper limit of the damaged component, $U_\text{dmg}$, which we gave a $\mathcal{N}(0.4, 0.1^2)$ (truncated to $(0, 0.5)$) prior based on knowledge of the PSII system. For the regression coefficients, $\beta_0 \sim \mathcal{N}(-2, 1^2)$ (centered near the healthy range of $\log(F_o/F_m - c)$), the remaining elements of $\boldsymbol\beta \sim \mathcal{N}(0, 1^2)$, all $\alpha \sim \mathcal{N}(0, 0.5^2)$, and $\kappa_0 \sim \mathcal{N}(-3, 1.5^2)$. The slope $\kappa_1$ was constrained to be positive, so that the risk of damage increases with $\delta$, with a half-$\mathcal{N}(0, 2^2)$ prior. We used a Dirichlet(1) prior (uniform over the simplex) for the antecedent weights vector $\mathbf{w}$, half-$t_{10}(0, 1)$ priors for the varying intercept standard deviations $\sigma_\text{tree}$, $\sigma_\text{branch}$, and $\sigma_\text{day}$, and a half-$\mathcal{N}(0, 0.5^2)$ prior for the healthy-component scales $\sigma_i$. For the damaged component, $\sigma_\text{dmg} \sim \text{half-}\mathcal{N}(0, 0.1^2)$.
+
+
+## Results
+
+```{r}
+#| echo: false
+
+# function to compute overall mean Fv/Fm
+overall_mean <- function(beta0, l_mu, sigma_rec, kappa, U_dmg, c){
+  
+  m <- 1 - c - exp(l_mu + sigma_rec^2/2)
+  
+  theta <- plogis(kappa[1] + kappa[2] * max(0, beta0 - l_mu))
+  
+  return(theta * U_dmg / 2 + (1 - theta) * m)
+  
+}
+
+rec_mean <- function(l_mu, sigma_rec, c){
+  return(1 -  c - exp(l_mu + sigma_rec^2 / 2))
+}
+
+post_smry <- function(x){
+  c(
+    est = mean(x),
+    low = unname(quantile(x, 0.025)),
+    high = unname(quantile(x, 0.975))
+  ) |> round(digits = 2)
+}
+
+sam_fit <- readRDS(here::here("data/sam_fit.rds"))
+dat <- readRDS(here::here("data/dat4sam_fit.rds"))
+sam_df <- dat[[1]]
+stan_dat <- dat[[2]]
+
+# lead with results most relevant to question
+
+post_samps <- rstan::extract(sam_fit, pars = c("beta", "sigma_rec", "kappa0", "kappa1", "U_dmg", "alpha1"))
+colnames(post_samps$beta) <- colnames(stan_dat$X)
+
+# average weather stretch, control stats
+avg_weather_cntrl <- purrr::map_dbl(
+  1:nrow(post_samps$beta),
+  ~ overall_mean(
+    post_samps$beta[.x, 1], 
+    post_samps$beta[.x, 1],
+    sigma_rec = post_samps$sigma_rec[.x, 1],
+    kappa = c(post_samps$kappa0[.x], post_samps$kappa1[.x]),
+    U_dmg = post_samps$U_dmg[.x],
+    c = 0.1
+  )
+)
+
+avg_weather_cntrl_smry <- post_smry(avg_weather_cntrl)
+
+avg_weather_cntrl_dmg <- plogis(post_samps$kappa0)
+
+avg_weather_cntrl_dmg_smry <- post_smry(avg_weather_cntrl_dmg)
+
+## ---- irrigated, average weather ----
+
+# average weather stretch, control stats
+avg_weather_irr <- purrr::map_dbl(
+  1:nrow(post_samps$beta),
+  ~ overall_mean(
+    post_samps$beta[.x, 1] + post_samps$beta[.x, 2], 
+    post_samps$beta[.x, 1],
+    sigma_rec = post_samps$sigma_rec[.x, 2],
+    kappa = c(post_samps$kappa0[.x], post_samps$kappa1[.x]),
+    U_dmg = post_samps$U_dmg[.x],
+    c = 0.1
+  )
+)
+
+avg_weather_irr_smry <- post_smry(avg_weather_irr)
+
+## ---- Antecedent temp effect for each group ----
+
+# alpha1 is on log(Fo/Fm - c) per 1 SD of antecedent Tmax (positive = lower
+# Fv/Fm). group_id = interaction(tree_treatment, heat_treatment), first factor
+# varies fastest, so:
+#   alpha1[1] = control/unheated,  alpha1[2] = irrigated/unheated,
+#   alpha1[3] = control/heated,    alpha1[4] = irrigated/heated
+a1 <- post_samps$alpha1[,-5]
+
+heat_eff_on_a <- post_smry(a1[,3] - a1[,1])
+interact_on_a <- post_smry(a1[,4] - a1[,3] - a1[,2] + a1[,1])
+
+# --- rescale from 1 SD of standardized Tmax to degrees C ---
+# A_t = sum_l w_l * Tmax_std[t - l] with sum(w) = 1, so raising Tmax by
+# dT_daily on EVERY day of the window raises A_t by dT_daily / Tmax_sd. Only
+# the SD is needed (the mean cancels out of a slope).
+Tmax_sd <- dat[[4]]["Tmax"]
+dT_daily <- 10       
+dA <- dT_daily / Tmax_sd
+
+a1_C <- a1 * dA      # effect on log(Fo/Fm - c) of the warming above
+
+# --- multiplicative effect on median Fv/Fm itself, by group ---
+# Fv/Fm is not multiplicative in alpha, so the ratio depends on each group's
+# baseline: median Fv/Fm after warming / median Fv/Fm at average weather
+# (new needles, average PPFD, random effects at zero).
+b <- post_samps$beta
+c_shift <- 0.1
+mu_grp <- cbind(
+  b[, "(Intercept)"],
+  b[, "(Intercept)"] + b[, "tree_treatmentirrigated"],
+  b[, "(Intercept)"] + b[, "heat_treatmentheated"],
+  b[, "(Intercept)"] + b[, "tree_treatmentirrigated"] + b[, "heat_treatmentheated"] +
+    b[, "tree_treatmentirrigated:heat_treatmentheated"]
+)
+
+fvfm_ratio <- (1 - c_shift - exp(mu_grp + a1_C)) / (1 - c_shift - exp(mu_grp))
+
+fvfm_ratio_smry <- apply(fvfm_ratio, 2, post_smry)
+colnames(fvfm_ratio_smry) <- c("cntrl_unheated", "irr_unheated", "cntrl_heated", "irr_heated")
+
+
+```
+
+We found some (albeit weak) evidence that irrigation reduced the negative cumulative effect of maximum temperatures over a five-day window. Under control conditions and an average five-day stretch of weather (temperature, VAP, windspeed, and radiation held at their average values), we estimated the average $F_v/F_m$ at `{r} avg_weather_cntrl_smry['est']` (95\% CredInt [`{r} avg_weather_cntrl_smry['low']`, `{r} avg_weather_cntrl_smry['high']`]), with an estimated damaged probability of `{r} avg_weather_cntrl_dmg_smry['est']` (95\% CredInt [`{r} avg_weather_cntrl_dmg_smry['low']`, `{r} avg_weather_cntrl_dmg_smry['high']`]). We estimated similar mean $F_v/F_m$ for irrigated trees with average weather conditions ($\widehat{F_v/F_m} =$\ `{r} avg_weather_irr_smry['est']`, 95\% CredInt [`{r} avg_weather_irr_smry['low']`, `{r} avg_weather_irr_smry['high']`]). However, we estimated that an increase of 10$^\circ$C (accumulated over a 5 day window) relative to average summer weather reduced the median $F_v/F_m$ by `{r} (1 - fvfm_ratio_smry['est', 'cntrl_unheated']) * 100`\% for control trees (95\% CI [`{r} (1 - fvfm_ratio_smry['high', 'cntrl_unheated']) * 100`, `{r} (1 - fvfm_ratio_smry['low', 'cntrl_unheated']) * 100`]\%). By contrast, we estimated that the median $F_v/F_m$ for irrigated trees reduced by `{r} (1 - fvfm_ratio_smry['est', 'irr_unheated']) * 100`\% (95\% CredInt [`{r} (1 - fvfm_ratio_smry['high', 'irr_unheated']) * 100`, `{r} (1 - fvfm_ratio_smry['low', 'irr_unheated']) * 100`]). There was virtually no evidence of an effect of heating on the cumulative temperature effect ($\alpha_\text{cntrl,cntrl}^{T_\text{max}} - \alpha_\text{cntrl,heated}^{T_\text{max}} =$\ `{r} heat_eff_on_a['est']`, 95\% CredInt [`{r} heat_eff_on_a['low']`, `{r} heat_eff_on_a['high']`]), nor of the interaction between heating and irrigation (interaction effect of heat $\times$ irrigation on the temperature effect: `{r} interact_on_a['est']`, 95\% CredInt [`{r} interact_on_a['low']`, `{r} interact_on_a['high']`]).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
