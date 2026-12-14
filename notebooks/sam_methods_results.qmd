@@ -235,7 +235,7 @@ t_thresh_diff_smry <- post_smry(
 
 Within the control group, we estimated that, for the mean $F_v/F_m$ of new leaves likely to recover to drop below $F_v/F_m = 0.75$, the weighted average of daily maximum temperatures over a five-day window needs to be at least `{r} t_thresh_smry['est']`\ $^\circ$C (95\% CredInt [`{r} t_thresh_smry['low']`, `{r} t_thresh_smry['high']`]), holding vapor pressure, wind speed, and radiation at their means. For the irrigated group, however, we estimated that the weighted mean daily maximum temperature over a five-day period needs to be at least `{r} t_thresh_irr_smry['est']`\ $^\circ$C (posterior median: `{r} median(t_thresh_irr) |> round(digits = 2)`; 95\% CredInt [`{r} t_thresh_irr_smry['low']`, `{r} t_thresh_irr_smry['high']`]). Because the antecedent weights are not well resolved (supplemental fig?), we cannot rule out that hot temperatures anywhere in the five-day window (or perhaps longer) can play a role in the depression of $F_v/F_m$. 
 
-We also found evidence that vapor pressure 
+We also found evidence that vapor pressure, which decreases with drier conditions, had a measureable effect on the depression of $F_v/F_m$. Specifically, we found that a decrease of XX units in the minimum daily vapor pressure over a five-day period is associated with an estimated XX\% decrease in median $F_v/F_m$ (95\% CredInt [`{r} `, `{r} `]). 
 
 
 
