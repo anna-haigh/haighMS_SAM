@@ -47,7 +47,10 @@ We used weakly informative priors for most parameters except the upper limit of 
 
 ## Results
 
+### paragraph 1
+
 ```{r}
+#| label: "cumul-temp"
 #| echo: false
 
 # function to compute overall mean Fv/Fm
@@ -163,10 +166,76 @@ colnames(fvfm_ratio_smry) <- c("cntrl_unheated", "irr_unheated", "cntrl_heated",
 
 ```
 
-We found some (albeit weak) evidence that irrigation reduced the negative cumulative effect of maximum temperatures over a five-day window. Under control conditions and an average five-day stretch of weather (temperature, VAP, windspeed, and radiation held at their average values), we estimated the average $F_v/F_m$ at `{r} avg_weather_cntrl_smry['est']` (95\% CredInt [`{r} avg_weather_cntrl_smry['low']`, `{r} avg_weather_cntrl_smry['high']`]), with an estimated damaged probability of `{r} avg_weather_cntrl_dmg_smry['est']` (95\% CredInt [`{r} avg_weather_cntrl_dmg_smry['low']`, `{r} avg_weather_cntrl_dmg_smry['high']`]). We estimated similar mean $F_v/F_m$ for irrigated trees with average weather conditions ($\widehat{F_v/F_m} =$\ `{r} avg_weather_irr_smry['est']`, 95\% CredInt [`{r} avg_weather_irr_smry['low']`, `{r} avg_weather_irr_smry['high']`]). However, we estimated that an increase of 10$^\circ$C (accumulated over a 5 day window) relative to average summer weather reduced the median $F_v/F_m$ by `{r} (1 - fvfm_ratio_smry['est', 'cntrl_unheated']) * 100`\% for control trees (95\% CI [`{r} (1 - fvfm_ratio_smry['high', 'cntrl_unheated']) * 100`, `{r} (1 - fvfm_ratio_smry['low', 'cntrl_unheated']) * 100`]\%). By contrast, we estimated that the median $F_v/F_m$ for irrigated trees reduced by `{r} (1 - fvfm_ratio_smry['est', 'irr_unheated']) * 100`\% (95\% CredInt [`{r} (1 - fvfm_ratio_smry['high', 'irr_unheated']) * 100`, `{r} (1 - fvfm_ratio_smry['low', 'irr_unheated']) * 100`]). There was virtually no evidence of an effect of heating on the cumulative temperature effect ($\alpha_\text{cntrl,cntrl}^{T_\text{max}} - \alpha_\text{cntrl,heated}^{T_\text{max}} =$\ `{r} heat_eff_on_a['est']`, 95\% CredInt [`{r} heat_eff_on_a['low']`, `{r} heat_eff_on_a['high']`]), nor of the interaction between heating and irrigation (interaction effect of heat $\times$ irrigation on the temperature effect: `{r} interact_on_a['est']`, 95\% CredInt [`{r} interact_on_a['low']`, `{r} interact_on_a['high']`]).
+We found some (albeit weak) evidence that irrigation reduced the negative cumulative effect of maximum temperatures over a five-day window. Under control conditions and an average five-day stretch of weather (temperature, VAP, windspeed, and radiation held at their average values), we estimated the average $F_v/F_m$ at `{r} avg_weather_cntrl_smry['est']` (95\% CredInt [`{r} avg_weather_cntrl_smry['low']`, `{r} avg_weather_cntrl_smry['high']`]), with an estimated damaged probability of `{r} avg_weather_cntrl_dmg_smry['est']` (95\% CredInt [`{r} avg_weather_cntrl_dmg_smry['low']`, `{r} avg_weather_cntrl_dmg_smry['high']`]). We estimated similar mean $F_v/F_m$ for irrigated trees with average weather conditions ($\widehat{F_v/F_m} =$\ `{r} avg_weather_irr_smry['est']`, 95\% CredInt [`{r} avg_weather_irr_smry['low']`, `{r} avg_weather_irr_smry['high']`]). However, we estimated that an increase of 10$^\circ$C (accumulated over a 5 day window) relative to average summer weather reduced the median $F_v/F_m$ by `{r} (1 - fvfm_ratio_smry['est', 'cntrl_unheated']) * 100`\% for control trees (95\% CI [`{r} (1 - fvfm_ratio_smry['high', 'cntrl_unheated']) * 100`, `{r} (1 - fvfm_ratio_smry['low', 'cntrl_unheated']) * 100`]\%). By contrast, we estimated that the median $F_v/F_m$ for irrigated trees reduced by `{r} (1 - fvfm_ratio_smry['est', 'irr_unheated']) * 100`\% (95\% CredInt [`{r} (1 - fvfm_ratio_smry['high', 'irr_unheated']) * 100`, `{r} (1 - fvfm_ratio_smry['low', 'irr_unheated']) * 100`]). There was virtually no evidence of an effect of the simulated heating on the cumulative temperature effect ($\alpha_\text{cntrl,cntrl}^{T_\text{max}} - \alpha_\text{cntrl,heated}^{T_\text{max}} =$\ `{r} heat_eff_on_a['est']`, 95\% CredInt [`{r} heat_eff_on_a['low']`, `{r} heat_eff_on_a['high']`]), nor of the interaction between heating and irrigation (interaction effect of heat $\times$ irrigation on the temperature effect: `{r} interact_on_a['est']`, 95\% CredInt [`{r} interact_on_a['low']`, `{r} interact_on_a['high']`]).
 
+<!-- Paragraph 2 -->
 
+<!--
+  paragraph 2 about other cumulative effects
+  Then also antecedent structure
+-->
 
+```{r}
+#| label: "drop-below-p75"
+#| echo: false
+#| message: false
+#| warning: false
+
+# Standardized antecedent Tmax x at which the recovery-component mean Fv/Fm
+# equals t. Solving 1 - c - exp(mu + x * alpha + sigma^2 / 2) = t for x:
+#   x* = (log(1 - c - t) - sigma^2 / 2 - mu) / alpha
+# For alpha > 0, mean Fv/Fm is below t for all x > x*. For alpha <= 0, warming
+# never pushes the mean below t, so there is no threshold (NA). Vectorized
+# over posterior draws.
+cross_threshold <- function(mu_cntrl, alpha, sigma_rec, c = 0.1, t = 0.75) {
+  ifelse(
+    alpha > 0,
+    (log(1 - c - t) - sigma_rec^2 / 2 - mu_cntrl) / alpha,
+    NA_real_
+  )
+}
+
+# setting the control variables to control conditions
+X_cntrl <- c(1, rep(0, ncol(stan_dat$X) - 1))
+mu_cntrl <- X_cntrl %*% t(post_samps$beta) |>
+  as.double()
+
+l_t_thresh <- list(
+  mu_cntrl = mu_cntrl,
+  alpha = post_samps$alpha1[,1],
+  sigma_rec = post_samps$sigma_rec[,1]
+)
+
+t_thresh <- do.call(cross_threshold, args = l_t_thresh)
+
+t_thresh_smry <- post_smry(t_thresh * Tmax_sd + dat[[3]]["Tmax"])
+
+## ---- irrigated ----
+
+X_irr <- c(1, 1, rep(0, ncol(stan_dat$X) - 2))
+mu_irr <- X_irr %*% t(post_samps$beta) |>
+  as.double()
+
+l_t_thresh_irr <- list(
+  mu_cntrl = mu_irr,
+  alpha = post_samps$alpha1[,2],
+  sigma_rec = post_samps$sigma_rec[,2]
+)
+
+t_thresh_irr <- do.call(cross_threshold, args = l_t_thresh_irr)
+
+t_thresh_irr_smry <- post_smry(t_thresh_irr[!is.na(t_thresh_irr)] * Tmax_sd + dat[[3]]["Tmax"])
+
+t_thresh_diff_smry <- post_smry(
+  t_thresh_irr[!is.na(t_thresh_irr)] * Tmax_sd
+  - t_thresh[!is.na(t_thresh_irr)] * Tmax_sd
+)
+
+```
+
+Within the control group, we estimated that, for the mean $F_v/F_m$ of new leaves likely to recover to drop below $F_v/F_m = 0.75$, the weighted average of daily maximum temperatures over a five-day window needs to be at least `{r} t_thresh_smry['est']`\ $^\circ$C (95\% CredInt [`{r} t_thresh_smry['low']`, `{r} t_thresh_smry['high']`]), holding vapor pressure, wind speed, and radiation at their means. For the irrigated group, however, we estimated that the weighted mean daily maximum temperature over a five-day period needs to be at least `{r} t_thresh_irr_smry['est']`\ $^\circ$C (posterior median: `{r} median(t_thresh_irr) |> round(digits = 2)`; 95\% CredInt [`{r} t_thresh_irr_smry['low']`, `{r} t_thresh_irr_smry['high']`]). Because the antecedent weights are not well resolved (supplemental fig?), we cannot rule out that hot temperatures anywhere in the five-day window (or perhaps longer) can play a role in the depression of $F_v/F_m$. 
+
+We also found evidence that vapor pressure 
 
 
 
