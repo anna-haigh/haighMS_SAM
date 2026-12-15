@@ -2,6 +2,12 @@
 format:
   pdf:
     keep-tex: true
+    # don't hard-wrap the .tex source: each paragraph stays on one line, which
+    # survives a copy-paste into Google Docs for the LaTeX plugin
+    wrap: none
+filters:
+  # emit $...$ / $$...$$ in the .tex instead of pandoc's \(...\) / \[...\]
+  - dollar-math.lua
 ---
 
 ## Methods
@@ -47,7 +53,10 @@ We used weakly informative priors for most parameters except the upper limit of 
 
 ## Results
 
-### paragraph 1
+<!--
+Paragraph 1: lead with most important takeaway
+- irrigation may slightly reduce the heat effect
+-->
 
 ```{r}
 #| label: "cumul-temp"
@@ -231,11 +240,60 @@ t_thresh_diff_smry <- post_smry(
   - t_thresh[!is.na(t_thresh_irr)] * Tmax_sd
 )
 
+## ---- VAP effect ----
+
+vap_mean <- dat[[3]]["VAP"]
+vap_sd <- dat[[4]]["VAP"]
+
+dv <- 0.4 / vap_sd
+alpha2 <- rstan::extract(sam_fit, pars = "alpha_rest")$alpha_rest[, 1]
+
+fvfm_ratio_vap_p2 <- (1 - c_shift - exp(mu_cntrl + alpha2 * dv)) / (1 - c_shift - exp(mu_cntrl))
+
+vap_p2_eff_smry <- post_smry(fvfm_ratio_vap_p2)
+
+## ---- wind and radiation ----
+
+alpha_rest <- rstan::extract(sam_fit, pars = "alpha_rest")$alpha_rest
+
+alpha_rest_smry <- alpha_rest |>
+  apply(MARGIN = 2, FUN = post_smry)
+
 ```
 
-Within the control group, we estimated that, for the mean $F_v/F_m$ of new leaves likely to recover to drop below $F_v/F_m = 0.75$, the weighted average of daily maximum temperatures over a five-day window needs to be at least `{r} t_thresh_smry['est']`\ $^\circ$C (95\% CredInt [`{r} t_thresh_smry['low']`, `{r} t_thresh_smry['high']`]), holding vapor pressure, wind speed, and radiation at their means. For the irrigated group, however, we estimated that the weighted mean daily maximum temperature over a five-day period needs to be at least `{r} t_thresh_irr_smry['est']`\ $^\circ$C (posterior median: `{r} median(t_thresh_irr) |> round(digits = 2)`; 95\% CredInt [`{r} t_thresh_irr_smry['low']`, `{r} t_thresh_irr_smry['high']`]). Because the antecedent weights are not well resolved (supplemental fig?), we cannot rule out that hot temperatures anywhere in the five-day window (or perhaps longer) can play a role in the depression of $F_v/F_m$. 
+Within the control group, we estimated that, for the mean $F_v/F_m$ of new leaves likely to recover to drop below $F_v/F_m = 0.75$, the weighted average of daily maximum temperatures over a five-day window needs to be at least `{r} t_thresh_smry['est']`\ $^\circ$C (95\% CredInt [`{r} t_thresh_smry['low']`, `{r} t_thresh_smry['high']`]), holding vapor pressure, wind speed, and radiation at their means. For the irrigated group, however, we estimated that the weighted mean daily maximum temperature over a five-day period needs to be at least `{r} t_thresh_irr_smry['est']`\ $^\circ$C (posterior median: `{r} median(t_thresh_irr) |> round(digits = 2)`; 95\% CredInt [`{r} t_thresh_irr_smry['low']`, `{r} t_thresh_irr_smry['high']`]). We also found some evidence that vapor pressure, which decreases with drier conditions, was related to the depression of $F_v/F_m$, but in the opposite direction of our expectations. Specifically, we found that a decrease of 0.4 units in the minimum daily vapor pressure (\~ 2 SDs) over a five-day period is associated with an estimated `{r} (1 - vap_p2_eff_smry['est']) * 100`\% decrease in median $F_v/F_m$ (95\% CredInt for the ratio: [`{r} vap_p2_eff_smry['low']`, `{r} vap_p2_eff_smry['high']`], corresponding to as much as a `{r} (1 - vap_p2_eff_smry['low']) * 100`\% decrease, or a `{r} abs((1 - vap_p2_eff_smry['high'])) * 100`\% increase). The cumulative effect of maximum daily wind speed, while estimated with notable uncertainty, was also estimated as relating to $F_v/F_m$ in the direction opposite of expected ($P(\hat{\alpha}^\text{wind} < 0) =$\ `{r} round(mean(alpha_rest[,2] < 0), 2)`; $\hat{\alpha}^\text{wind} =$\ `{r} alpha_rest_smry['est', 2]`; 95\% CredInt [`{r} alpha_rest_smry['low', 2]`, `{r} alpha_rest_smry['high', 2]`]), while the cumulative effect of incoming radiation was estimated in the expected direction, but with high uncertainty ($P(\hat{\alpha}^\text{rad} > 0) =$\ `{r} round(mean(alpha_rest[,3] > 0), 2)`; $\hat{\alpha}^\text{rad} =$\ `{r} alpha_rest_smry['est', 3]`; 95\% CredInt [`{r} alpha_rest_smry['low', 3]`, `{r} alpha_rest_smry['high', 3]`]). Because the antecedent weights are not well resolved (supplemental fig?), we cannot rule out that hot and humid conditions anywhere in the preceding five-day window (or perhaps longer) can play a role in the depression of $F_v/F_m$. 
 
-We also found evidence that vapor pressure, which decreases with drier conditions, had a measureable effect on the depression of $F_v/F_m$. Specifically, we found that a decrease of XX units in the minimum daily vapor pressure over a five-day period is associated with an estimated XX\% decrease in median $F_v/F_m$ (95\% CredInt [`{r} `, `{r} `]). 
+<!-- 
+- Paragraph 3 about hazard component
+-->
+
+```{r}
+#| label: lt-25
+#| echo: false
+#| message: false
+#| warning: false
+
+ltp <- function(pars, p = 0.5){
+  ((log(p / (1 - p)) - pars[1]) / pars[2] + pars[3] - pars[4]) / pars[5]
+}
+
+# estimate the lt50
+par_draws_lt25 <- cbind(
+  k0 = as.double(post_samps$kappa0),
+  k1 = as.double(post_samps$kappa1),
+  beta0 = as.double(post_samps$beta[, 1]),
+  mu = mu_cntrl,
+  alpha = as.double(post_samps$alpha1[, 1])
+)
+
+lt25_draws <- apply(par_draws_lt25, 1, ltp, p = 0.25) * Tmax_sd + dat[[3]]["Tmax"]
+
+lt25_smry <- post_smry(lt25_draws)
+
+```
+
+
+From the hazard component of our model, we estimated the temperature at which we would expect the probability of a needle tipping into severe, irrevocable damage reaches 25\% to be `{r} lt25_smry['est']` $^\circ$C (95\% CredInt [`{r} lt25_smry['low']`, `{r} lt25_smry['high']`]). This is substantially outside the range of maximum temperatures observed in our data and relies on extrapolation, so this result should be interpreted with caution, it is not outside the range of temperatures experienced in the area and 25\% damage is consistent with estimated canopy browning during the 2021 Heat Dome in the Pacific Northwest (CITE).
 
 
 
@@ -247,4 +305,216 @@ We also found evidence that vapor pressure, which decreases with drier condition
 
 
 
+
+
+
+
+
+
+```{r}
+#| label: heatwave-curves
+#| echo: false
+#| message: false
+#| warning: false
+#| fig-width: 7.5
+#| fig-height: 6.5
+#| fig-cap: "Model-predicted response to a hypothetical heat wave of a given length (colors) and severity (x axis). Rows are the four treatment combinations; columns are the three quantities the mixture model separates: the probability a needle belongs to the damaged component ($\\theta$), the mean $F_v/F_m$ among needles in the healthy/recovery component, and the overall mean $F_v/F_m$ (the mixture of the two). Curves are posterior medians and ribbons are 90\\% credible intervals. All curves are for new needles at average, branch-level PPFD, and with vapor pressure, wind, and radiation held at their means. The rug along the bottom row marks observed daily maximum temperatures at or above the mean; the two $F_v/F_m$ columns share a y axis."
+
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(patchwork)
+
+# The model has no explicit heat-wave term: a heat wave acts only through the
+# antecedent temperature. We define a wave of length L days and severity Tc
+# (deg C) as the L days immediately before the measurement all reaching
+# Tmax = Tc, with the rest of the Nlag-day window sitting at the mean Tmax
+# (zero on the standardized scale).
+# The window is only Nlag days long, so waves longer than Nlag are
+# indistinguishable from one of exactly Nlag days.
+
+w_draws <- rstan::extract(sam_fit, pars = "w")$w
+cum_w <- t(apply(w_draws, 1, cumsum))   # draws x Nlag; column L = sum(w[1:L])
+
+Tmax_mu_C <- unname(dat[[3]]["Tmax"])
+Tmax_sd_C <- unname(dat[[4]]["Tmax"])
+
+# Design rows for the four groups: new needles at average PPFD, with tree,
+# branch, and day effects at zero, so groups differ only through the treatment
+# coefficients and alpha1 (same conditioning as the text above). Column order
+# follows colnames(stan_dat$X), and group order follows the levels of
+# interaction(tree_treatment, heat_treatment): control/unheated,
+# irrigated/unheated, control/heated, irrigated/heated.
+grp_labs <- c("Control /\nunheated", "Irrigated /\nunheated",
+              "Control /\nheated",   "Irrigated /\nheated")
+X_grp <- rbind(
+  c(1, 0, 0, 0, 0, 0),
+  c(1, 1, 0, 0, 0, 0),
+  c(1, 0, 1, 0, 0, 0),
+  c(1, 1, 1, 0, 0, 1)
+)
+trt_of_grp <- c(1, 2, 1, 2)   # sigma_rec index: 1 = control, 2 = irrigated
+
+# observed daily Tmax (deg C), for the rug and to bound the x axis at the
+# hottest day on record -- anything beyond would be extrapolation
+Tmax_obs_C <- sort(unique(as.vector(stan_dat$Tmax))) * Tmax_sd_C + Tmax_mu_C
+
+hw_width <- 0.90   # credible-interval width for the ribbons
+post_band <- function(x, width = hw_width) {
+  tibble::tibble(
+    med = median(x),
+    lo  = unname(quantile(x, (1 - width) / 2)),
+    hi  = unname(quantile(x, 1 - (1 - width) / 2))
+  )
+}
+
+hw_curves <- expand_grid(
+  g         = seq_along(grp_labs),
+  hw_length = 1:stan_dat$Nlag,
+  Tmax_C    = seq(Tmax_mu_C, max(Tmax_obs_C), length.out = 40)
+) |>
+  mutate(res = purrr::pmap(list(g, hw_length, Tmax_C), function(g, L, Tc) {
+    A <- cum_w[, L] * (Tc - Tmax_mu_C) / Tmax_sd_C
+    mu <- as.double(post_samps$beta %*% X_grp[g, ]) + post_samps$alpha1[, g] * A
+    # mu is on log(Fo/Fm - c), so higher mu = worse; the hazard responds to the
+    # depression of mu above the healthy baseline beta[1]
+    theta <- plogis(
+      post_samps$kappa0 + post_samps$kappa1 * pmax(0, mu - post_samps$beta[, 1])
+    )
+    healthy <- rec_mean(mu, post_samps$sigma_rec[, trt_of_grp[g]], c = 0.1)
+    # the damaged component is Uniform(0, U_dmg) plus mean-zero noise
+    overall <- theta * post_samps$U_dmg / 2 + (1 - theta) * healthy
+    bind_rows(
+      theta = post_band(theta), healthy = post_band(healthy),
+      overall = post_band(overall), .id = "metric"
+    )
+  })) |>
+  unnest(res) |>
+  mutate(
+    group     = factor(grp_labs[g], levels = grp_labs),
+    hw_length = factor(hw_length)
+  )
+
+# One panel column per metric. facet_grid cannot free the y axis by column, so
+# each column is its own plot and patchwork stacks them side by side; the two
+# Fv/Fm columns are pinned to a common y range so they stay comparable.
+fvfm_rng <- hw_curves |>
+  filter(metric != "theta") |>
+  summarise(lo = min(lo), hi = max(hi)) |>
+  unlist() |>
+  unname()
+
+rug_df <- tibble::tibble(
+  Tmax_C = Tmax_obs_C[Tmax_obs_C >= Tmax_mu_C],
+  group  = factor(grp_labs[length(grp_labs)], levels = grp_labs)  # bottom row only
+)
+
+hw_col_plot <- function(m, title, ylim, show_strip) {
+  ggplot(
+    filter(hw_curves, metric == m),
+    aes(Tmax_C, med, color = hw_length, fill = hw_length)
+  ) +
+    geom_ribbon(aes(ymin = lo, ymax = hi), alpha = 0.2, color = NA) +
+    geom_line(linewidth = 0.7) +
+    geom_rug(
+      data = rug_df, aes(x = Tmax_C), inherit.aes = FALSE,
+      sides = "b", alpha = 0.3, length = unit(0.025, "npc")
+    ) +
+    facet_grid(rows = vars(group)) +
+    coord_cartesian(ylim = ylim) +
+    # ordered series -> sequential ramp, dark = longer (more severe) wave
+    scale_color_manual(
+      values = MexBrewer::MexPalettes$Atentado[[1]][6:10],
+      aesthetics = c("color", "fill")
+    ) +
+    labs(
+      title = title, x = NULL, y = NULL,
+      color = "Heat-wave length (days)", fill = "Heat-wave length (days)"
+    ) +
+    theme_bw(base_size = 9) +
+    theme(
+      plot.title       = element_text(size = 9, hjust = 0.5),
+      panel.grid.minor = element_blank(),
+      strip.background = element_rect(fill = "grey90", color = NA),
+      strip.text.y     = if (show_strip) element_text(size = 8) else element_blank()
+    )
+}
+
+p_theta <- hw_col_plot(
+  "theta", expression(P(damaged)),
+  c(0, max(hw_curves$hi[hw_curves$metric == "theta"])), FALSE
+)
+p_healthy <- hw_col_plot(
+  "healthy", expression(Mean~F[v]/F[m]*", healthy"), fvfm_rng, FALSE
+) +
+  labs(x = "Heat-wave daily maximum temperature (°C)")
+p_overall <- hw_col_plot(
+  "overall", expression(Overall~mean~F[v]/F[m]), fvfm_rng, TRUE
+)
+
+(p_theta | p_healthy | p_overall) +
+  plot_layout(guides = "collect") &
+  theme(legend.position = "bottom", legend.key.height = unit(0.4, "lines"))
+
+ggsave(
+  filename = here::here("figures/sam_heatwave_preds.jpeg"),
+  device = "jpeg",
+  dpi = 300,
+  height = 6,
+  width = 6.5,
+  units = "in"
+)
+
+```
+
+
+
+```{r}
+#| label: lag-weights-fig
+#| echo: false
+#| message: false
+#| warning: false
+#| fig-width: 4.5
+#| fig-height: 3
+#| fig-cap: "Posterior antecedent weights $w_l$, the relative importance of the weather $l$ days before a measurement. Points are posterior medians with 90\\% credible intervals; the dashed line marks equal weighting ($1/\\ell$), which is also the mean of the Dirichlet(1) prior. The weights are shared across the four weather variables and constrained to sum to one."
+
+# w_draws and post_band() come from the heat-wave chunk above; post_band uses
+# hw_width = 0.90, so these are 90% credible intervals.
+w_smry <- apply(w_draws, 2, post_band) |>
+  bind_rows() |>
+  mutate(lag = seq_len(stan_dat$Nlag))
+
+w_col <- MexBrewer::MexPalettes$Atentado[[1]][10]
+
+ggplot(w_smry, aes(lag, med)) +
+  # equal weighting: what the weights would look like if the model could not
+  # distinguish recent from older days within the window
+  geom_hline(
+    yintercept = 1 / stan_dat$Nlag,
+    linetype = 2, color = "grey50", linewidth = 0.4
+  ) +
+  geom_line(color = w_col, linewidth = 0.5) +
+  geom_pointrange(
+    aes(ymin = lo, ymax = hi),
+    color = w_col, linewidth = 0.6, size = 0.35
+  ) +
+  scale_x_continuous(breaks = seq_len(stan_dat$Nlag)) +
+  expand_limits(y = 0) +
+  labs(
+    x = "Lag (days before the measurement day); 1 = most recent",
+    y = expression("Antecedent weight, " * w[l])
+  ) +
+  theme_bw(base_size = 9) +
+  theme(panel.grid.minor = element_blank())
+
+ggsave(
+  filename = here::here("figures/sam_lag_weights.jpeg"),
+  device = "jpeg",
+  dpi = 300,
+  height = 3,
+  width = 4.5,
+  units = "in"
+)
+
+```
 

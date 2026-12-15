@@ -6,4 +6,8 @@
 
 data/*
 
+figures/*
 
+notebooks/*.pdf
+notebooks/*.html
+notebooks/*_files/*
